@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const source = readFileSync("extension/background.js", "utf8");
 const url = "https://www.youtube.com/watch?v=example&t=30";
 
-function safari({phase = "suspended", tab = {}, fetch} = {}) {
+function safari({phase = "suspended", tab = {}, sendNativeMessage} = {}) {
     const registered = {};
     const on = (event) => ({addListener: (listener) => { registered[event] = listener; }});
     const state = {suspension: {url, phase, requestedAt: Date.now()}};
@@ -21,7 +21,7 @@ function safari({phase = "suspended", tab = {}, fetch} = {}) {
                 get: async () => ({tabs: {7: state}}),
                 set: async ({tabs}) => { saved = structuredClone(tabs); },
             },
-            local: {get: async () => ({settings: {enabled: true, minutes: 1, memoryMiB: 0, token: "test"}})},
+            local: {get: async () => ({settings: {enabled: true, minutes: 1, memoryMiB: 0}})},
         },
         tabs: {
             onActivated: on("activate"),
@@ -32,11 +32,11 @@ function safari({phase = "suspended", tab = {}, fetch} = {}) {
             update: async (id, options) => calls.push(["update", id, options.url]),
         },
         webNavigation: {onCommitted: on("commit")},
-        runtime: {onMessage: on("message")},
+        runtime: {onMessage: on("message"), sendNativeMessage},
         alarms: {onAlarm: on("alarm"), get: async () => ({})},
     };
     const context = vm.createContext({
-        browser, fetch, console, URL, AbortSignal,
+        browser, console, URL,
         setTimeout: (callback) => { timers.set(++sequence, callback); return sequence; },
         clearTimeout: (id) => timers.delete(id),
     });
@@ -46,6 +46,7 @@ function safari({phase = "suspended", tab = {}, fetch} = {}) {
         calls,
         activate: () => registered.activate({tabId: 7, windowId: 1}),
         commit: (overrides) => registered.commit({tabId: 7, frameId: 0, url, ...overrides}),
+        check: () => new Promise((resolve) => registered.message({type: "checkBridge"}, {}, resolve)),
         tick: async () => {
             const [id, callback] = timers.entries().next().value;
             timers.delete(id);
@@ -55,6 +56,15 @@ function safari({phase = "suspended", tab = {}, fetch} = {}) {
         saved: () => saved,
     };
 }
+
+test("o popup consulta o app por Native Messaging", async () => {
+    const app = safari({sendNativeMessage: async (id, message) => {
+        assert.equal(id, "com.irinery.StopEatMyMemory");
+        assert.equal(JSON.stringify(message), '{"action":"check"}');
+        return {ok: true, pidCount: 2};
+    }});
+    assert.deepEqual(await app.check(), {ok: true, pidCount: 2});
+});
 
 test("usa a recarga nativa e evita duplicar o carregamento", async () => {
     const app = safari();

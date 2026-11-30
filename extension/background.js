@@ -1,4 +1,4 @@
-const bridgeURL = "http://127.0.0.1:39432";
+const applicationID = "com.irinery.StopEatMyMemory";
 const alarmName = "suspend-inactive-tabs";
 const tabsById = new Map();
 const timers = new Map();
@@ -27,15 +27,9 @@ function pageURL(url) {
     }
 }
 
-async function bridge(path, token, payload) {
-    const response = await fetch(bridgeURL + path, {
-        method: "POST",
-        headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(20000),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error);
+async function bridge(action, payload = {}) {
+    const result = await browser.runtime.sendNativeMessage(applicationID, {...payload, action});
+    if (!result || result.ok === false) throw new Error(result?.error ?? "Abra o StopEatMyMemory no Mac.");
     return result;
 }
 
@@ -122,7 +116,7 @@ async function scan() {
                 continue;
             }
             state.backgroundSince ??= now;
-            if (!settings?.enabled || !settings.token || state.suspension || tab.audible ||
+            if (!settings?.enabled || state.suspension || tab.audible ||
                 tab.status !== "complete" || !pageURL(tab.url)) continue;
             const expired = settings.minutes > 0 && now - state.backgroundSince >= settings.minutes * 60000;
             if (!expired && !(settings.memoryMiB > 0)) continue;
@@ -141,7 +135,7 @@ async function scan() {
             state.suspension = suspension;
             await save();
             try {
-                const result = await bridge("/suspend", settings.token, candidate);
+                const result = await bridge("suspend", candidate);
                 if (state.suspension !== suspension) continue;
                 if (!result.suspended || suspension.committed) forgetSuspension(state);
                 else suspension.phase = "suspended";
@@ -200,9 +194,7 @@ browser.webNavigation.onCommitted.addListener(async ({tabId, frameId, url}) => {
 
 browser.runtime.onMessage.addListener((message, sender, reply) => {
     if (sender.tab || message.type !== "checkBridge") return false;
-    browser.storage.local.get("settings")
-        .then(({settings}) => bridge("/check", settings.token, {}))
-        .then(reply, (error) => reply({ok: false, error: error.message}));
+    bridge("check").then(reply, (error) => reply({ok: false, error: error.message}));
     return true;
 });
 

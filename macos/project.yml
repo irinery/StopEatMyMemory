@@ -1,0 +1,63 @@
+name: StopEatMyMemory
+options:
+  deploymentTarget:
+    macOS: "14.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: ""
+    MARKETING_VERSION: 1.1.0
+    CURRENT_PROJECT_VERSION: 2
+targets:
+  StopEatMyMemory:
+    type: application
+    platform: macOS
+    sources:
+      - App
+      - Shared
+      - path: Generated/App
+        buildPhase: resources
+    info:
+      path: Generated/AppInfo.plist
+      properties:
+        CFBundleDisplayName: StopEatMyMemory
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSAppleEventsUsageDescription: O StopEatMyMemory consulta as abas do Safari para suspender apenas a aba escolhida.
+        NSPrincipalClass: NSApplication
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.irinery.StopEatMyMemory
+        CODE_SIGN_ENTITLEMENTS: App.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    dependencies:
+      - target: StopEatMyMemory Extension
+        embed: true
+  StopEatMyMemory Extension:
+    type: app-extension
+    platform: macOS
+    sources:
+      - Extension
+      - Shared
+      - path: Generated/Extension
+        buildPhase: resources
+    info:
+      path: Generated/ExtensionInfo.plist
+      properties:
+        CFBundleDisplayName: StopEatMyMemory
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.Safari.web-extension
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SafariWebExtensionHandler
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.irinery.StopEatMyMemory.Extension
+        CODE_SIGN_ENTITLEMENTS: Extension.entitlements
+schemes:
+  StopEatMyMemory:
+    build:
+      targets:
+        StopEatMyMemory: all

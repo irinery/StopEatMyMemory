@@ -1,10 +1,10 @@
 const form = document.querySelector("form");
 const status = document.querySelector("output");
 const field = (id) => document.getElementById(id);
-const fields = ["enabled", "minutes", "memoryMiB", "token"];
+const fields = ["enabled", "minutes", "memoryMiB"];
 
 async function load() {
-    const {settings = {enabled: false, minutes: 15, memoryMiB: 0, token: ""}} =
+    const {settings = {enabled: false, minutes: 15, memoryMiB: 0}} =
         await browser.storage.local.get("settings");
     for (const id of fields) {
         if (id === "enabled") field(id).checked = settings[id];
@@ -18,25 +18,19 @@ form.addEventListener("submit", async (event) => {
         enabled: field("enabled").checked,
         minutes: field("minutes").valueAsNumber,
         memoryMiB: field("memoryMiB").valueAsNumber,
-        token: field("token").value.trim(),
     };
-    if (settings.enabled && (!settings.token || (!settings.minutes && !settings.memoryMiB))) {
-        status.textContent = "Informe o token e ative pelo menos um critério.";
+    if (settings.enabled && !settings.minutes && !settings.memoryMiB) {
+        status.textContent = "Ative pelo menos um critério.";
         return;
     }
 
     await browser.storage.local.set({settings});
-    if (!settings.token) {
-        status.textContent = "Configuração salva.";
-        return;
-    }
-
     try {
         const result = await browser.runtime.sendMessage({type: "checkBridge"});
-        status.textContent = result?.ok ? "Configuração salva. Auxiliar pronto." :
-            (result?.error ?? "O auxiliar não respondeu.");
+        status.textContent = result?.ok ? "Configuração salva. App conectado." :
+            (result?.error ?? "O app não respondeu.");
     } catch {
-        status.textContent = "Configuração salva. O auxiliar não respondeu.";
+        status.textContent = "Configuração salva. Abra o StopEatMyMemory no Mac.";
     }
 });
 
