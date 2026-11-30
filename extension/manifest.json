@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "StopEatMyMemory",
+  "version": "0.1.0",
+  "description": "Suspende abas do Safari em segundo plano e recarrega quando você volta.",
+  "permissions": ["alarms", "storage", "tabs", "webNavigation"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": {"scripts": ["background.js"]},
+  "action": {"default_popup": "settings.html"}
+}

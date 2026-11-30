@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StopEatMyMemory</title>
+  <style>
+    body { font: 14px system-ui; min-width: 280px; margin: 16px; color-scheme: light dark; }
+    form { display: grid; gap: 12px; }
+    label { display: grid; gap: 4px; }
+    label:has(input[type="checkbox"]) { display: flex; align-items: center; }
+    input, button { font: inherit; }
+    output { overflow-wrap: anywhere; }
+  </style>
+  <script src="settings.js" defer></script>
+</head>
+<body>
+  <form>
+    <label><input id="enabled" type="checkbox"> Suspender abas automaticamente</label>
+    <label>Minutos em segundo plano (0 desativa)
+      <input id="minutes" type="number" min="0" max="10080" required>
+    </label>
+    <label>Memória residente por aba em MiB (0 desativa)
+      <input id="memoryMiB" type="number" min="0" max="1048576" required>
+    </label>
+    <label>Token do auxiliar local
+      <input id="token" type="password" autocomplete="off" spellcheck="false">
+    </label>
+    <button>Salvar e verificar auxiliar</button>
+    <output aria-live="polite"></output>
+  </form>
+</body>
+</html>
