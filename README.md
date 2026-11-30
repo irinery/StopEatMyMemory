@@ -20,6 +20,8 @@ defaults write com.apple.Safari IncludeInternalDebugMenu -bool true
 
 Reabra o Safari e marque **Debug → Miscellaneous Flags → Show Web Process IDs In Page Titles**. Rode `python3 native/bridge.py --check` para conferir se o auxiliar enxerga os PIDs. Autorize o Terminal a controlar o Safari se o macOS pedir. A permissão para extensões sem assinatura pode precisar ser habilitada novamente após reabrir o Safari. [Menu interno do WebKit](https://webkit.org/debugging-webkit/#debugging-webprocess)
 
+Se `defaults write` não tiver acesso às preferências do Safari, encerre o Safari normalmente e abra com `open -a Safari --args -IncludeInternalDebugMenu YES`. O menu Debug fica disponível nessa sessão. Para recuperar as janelas, use **Histórico → Reabrir Todas as Janelas da Última Sessão**.
+
 Inicie o auxiliar e cole o token exibido no popup do StopEatMyMemory. Mantenha o auxiliar rodando enquanto usar a extensão.
 
 ```sh
@@ -36,3 +38,7 @@ O auxiliar só envia o sinal ao confirmar que a aba está em segundo plano e que
 node --test tests/background.test.js
 python3 -B -m unittest discover -s tests
 ```
+
+No teste com a extensão temporária ativa no Safari 26.6.2, o vídeo do YouTube estava pausado em 29:12. Em segundo plano, a extensão solicitou a suspensão e o auxiliar encerrou o WebContent `19084`. Quando a aba foi selecionada, o Safari registrou uma recarga do documento principal na mesma aba em um novo processo (`19651`). O total de abas da janela continuou em 10.
+
+Depois da recarga, o player começou a tocar perto de 27:29, o timestamp que já estava na URL. Nenhum comando de reprodução, pausa ou busca foi enviado na reativação.
