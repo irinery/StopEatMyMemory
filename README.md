@@ -10,7 +10,9 @@ Na janela do app, use **Abrir ajustes do Safari** pra ativar a extensão. No bui
 
 Use **Configurar PIDs** e aceite as permissões de Automação e Acessibilidade do macOS quando solicitadas. Se precisar reabrir o Safari pra mostrar os PIDs, o app pede confirmação. **Verificar configuração** mostra quantas abas têm PID visível. O app usa o menu interno do WebKit pra habilitar essa opção. [Menu de debug do WebKit](https://webkit.org/debugging-webkit/#debugging-webprocess)
 
-No popup da extensão, ative a suspensão automática e ajuste os critérios de tempo em segundo plano ou de memória residente (RSS) por aba. O padrão é 15 minutos em segundo plano, com o critério de RSS desativado. As verificações acontecem a cada minuto. O app só encerra o WebContent quando confirma que o processo pertence exclusivamente à aba em segundo plano. Abas emitindo áudio são puladas.
+Clique no ícone da extensão pra abrir **Abas e memória**. Ali você vê as abas disponíveis no Safari, a memória medida, o estado e a regra vigente por domínio. A regra padrão é suspender após 15 minutos em segundo plano. Você pode salvar um tempo diferente por domínio ou proteger suas abas. Use 0 pra desativar o critério de tempo.
+
+Com a suspensão automática ativa, o teto global é 2 GB (2.048 MiB) de memória residente nos processos WebContent identificados. Cada PID entra uma única vez na soma. Acima do teto, a extensão tenta suspender as abas elegíveis mais antigas em segundo plano, mesmo antes do prazo de inatividade. O Safari pode ficar acima do teto se o app não conseguir medir ou suspender páginas suficientes. Abas selecionadas, protegidas, com áudio ou sem um processo exclusivo ficam abertas e carregadas. A verificação automática acontece a cada minuto.
 
 A extensão conversa com o app por Native Messaging. O canal entre os dois componentes nativos é restrito ao loopback e autenticado com uma chave gerada no build. [Native Messaging no Safari](https://developer.apple.com/documentation/safariservices/messaging-between-the-app-and-javascript-in-a-safari-web-extension)
 
@@ -30,6 +32,9 @@ O script imprime o caminho do `.app`, com a extensão, a logo azul e o auxiliar 
 ```sh
 node --test tests/background.test.js
 python3 -B -m unittest discover -s tests
+test_dir=$(mktemp -d)
+swiftc macos/App/Suspension.swift tests/SuspensionChecks.swift -o "$test_dir/check"
+"$test_dir/check"
 ```
 
 No protótipo anterior ao app standalone, com a extensão temporária ativa no Safari 26.6.2, o vídeo do YouTube estava pausado em 29:12. Em segundo plano, a extensão solicitou a suspensão e o auxiliar encerrou o WebContent `19084`. Quando a aba foi selecionada, o Safari registrou uma recarga do documento principal na mesma aba em um novo processo (`19651`). O total de abas da janela continuou em 10.

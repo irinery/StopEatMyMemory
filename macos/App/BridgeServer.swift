@@ -53,6 +53,9 @@ final class BridgeServer {
                     switch request["action"] as? String {
                     case "check":
                         response = Suspension.check()
+                    case "inventory":
+                        response = (try? Suspension.inventory(request))
+                            ?? ["ok": false, "error": "O app não conseguiu medir as abas do Safari."]
                     case "suspend":
                         response = (try? Suspension.suspend(request))
                             ?? ["suspended": false, "reason": "check-failed"]

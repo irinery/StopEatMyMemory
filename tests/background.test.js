@@ -1,12 +1,13 @@
 const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
+const {webcrypto, createHash} = require("node:crypto");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const source = readFileSync("extension/background.js", "utf8");
+const source = ["extension/policy.js", "extension/background.js"].map((path) => readFileSync(path, "utf8")).join("\n");
 const url = "https://www.youtube.com/watch?v=example&t=30";
 
-function safari({phase = "suspended", tab = {}, sendNativeMessage} = {}) {
+function safari({phase = "suspended", tab = {}, sendNativeMessage, tabList, initialStates, preferences} = {}) {
     const registered = {};
     const on = (event) => ({addListener: (listener) => { registered[event] = listener; }});
     const state = {suspension: {url, phase, requestedAt: Date.now()}};
@@ -15,28 +16,30 @@ function safari({phase = "suspended", tab = {}, sendNativeMessage} = {}) {
     let sequence = 0;
     let saved;
     const target = {id: 7, windowId: 1, active: true, status: "complete", url, ...tab};
+    const list = tabList ?? [target];
     const browser = {
         storage: {
             session: {
-                get: async () => ({tabs: {7: state}}),
+                get: async () => ({tabs: initialStates ?? {7: state}}),
                 set: async ({tabs}) => { saved = structuredClone(tabs); },
             },
-            local: {get: async () => ({settings: {enabled: true, minutes: 1, memoryMiB: 0}})},
+            local: {get: async () => ({settings: preferences ?? {enabled: true, minutes: 1}})},
         },
         tabs: {
             onActivated: on("activate"),
             onRemoved: on("remove"),
-            get: async () => ({...target}),
-            query: async () => [{...target}],
+            get: async (id) => list.find((item) => item.id === id),
+            query: async () => list,
             reload: async (id) => calls.push(["reload", id]),
             update: async (id, options) => calls.push(["update", id, options.url]),
         },
         webNavigation: {onCommitted: on("commit")},
+        action: {onClicked: on("action")},
         runtime: {onMessage: on("message"), sendNativeMessage},
         alarms: {onAlarm: on("alarm"), get: async () => ({})},
     };
     const context = vm.createContext({
-        browser, console, URL,
+        browser, console, URL, crypto: webcrypto, TextEncoder,
         setTimeout: (callback) => { timers.set(++sequence, callback); return sequence; },
         clearTimeout: (id) => timers.delete(id),
     });
@@ -47,6 +50,7 @@ function safari({phase = "suspended", tab = {}, sendNativeMessage} = {}) {
         activate: () => registered.activate({tabId: 7, windowId: 1}),
         commit: (overrides) => registered.commit({tabId: 7, frameId: 0, url, ...overrides}),
         check: () => new Promise((resolve) => registered.message({type: "checkBridge"}, {}, resolve)),
+        alarm: () => registered.alarm({name: "suspend-inactive-tabs"}),
         tick: async () => {
             const [id, callback] = timers.entries().next().value;
             timers.delete(id);
@@ -64,6 +68,57 @@ test("o popup consulta o app por Native Messaging", async () => {
         return {ok: true, pidCount: 2};
     }});
     assert.deepEqual(await app.check(), {ok: true, pidCount: 2});
+});
+
+const keyFor = (tab) => createHash("sha256").update(tab.url + "\n" + tab.title).digest("hex");
+const backgroundTab = (id, domain, overrides = {}) => ({
+    id, active: false, status: "complete", url: `https://${domain}/`, title: domain, ...overrides,
+});
+
+test("acima de 2 GB suspende só o necessário, pela aba elegível mais antiga", async () => {
+    const old = backgroundTab(1, "old.test");
+    const recent = backgroundTab(2, "recent.test");
+    const protectedTab = backgroundTab(3, "protected.test");
+    const focused = backgroundTab(4, "active.test", {active: true});
+    const tabs = [recent, protectedTab, old, focused];
+    const calls = [];
+    const app = safari({tabList: tabs, initialStates: {
+        1: {backgroundSince: Date.now() - 5 * 60000},
+        2: {backgroundSince: Date.now() - 2 * 60000},
+        3: {backgroundSince: Date.now() - 20 * 60000},
+    }, preferences: {enabled: true, domains: {"protected.test": {protected: true}}},
+    sendNativeMessage: async (_, request) => {
+        if (request.action === "inventory") return {totalKiB: 2300 * 1024, matches: Object.fromEntries(
+            tabs.map((tab) => [keyFor(tab), {rssKiB: 600 * 1024, canSuspend: !tab.active}]),
+        )};
+        calls.push(request);
+        return {suspended: true, releasedKiB: 600 * 1024};
+    }});
+    await app.alarm();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, old.url);
+    assert.equal(calls[0].pressure, true);
+});
+
+test("usa 15 minutos por padrão e respeita o tempo salvo no domínio", async () => {
+    const defaultTab = backgroundTab(1, "default.test");
+    const custom = backgroundTab(2, "custom.test");
+    const audio = backgroundTab(3, "sound.test", {audible: true});
+    const calls = [];
+    const app = safari({tabList: [defaultTab, custom, audio], initialStates: {
+        1: {backgroundSince: Date.now() - 14 * 60000},
+        2: {backgroundSince: Date.now() - 6 * 60000},
+        3: {backgroundSince: Date.now() - 20 * 60000},
+    }, preferences: {enabled: true, domains: {"custom.test": {minutes: 5}}},
+    sendNativeMessage: async (_, request) => {
+        if (request.action === "inventory") return {totalKiB: 0, matches: {}};
+        calls.push(request);
+        return {suspended: true};
+    }});
+    await app.alarm();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, custom.url);
+    assert.equal(calls[0].pressure, false);
 });
 
 test("usa a recarga nativa e evita duplicar o carregamento", async () => {

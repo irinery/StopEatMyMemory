@@ -1,37 +1,210 @@
-const form = document.querySelector("form");
-const status = document.querySelector("output");
 const field = (id) => document.getElementById(id);
-const fields = ["enabled", "minutes", "memoryMiB"];
+const api = globalThis.browser;
+const domainSelect = field("domain");
+let settings = settingsPolicy.settingsFor();
+let snapshot = {tabs: [], totalKiB: null};
+let refreshing = false;
+let writes = Promise.resolve();
 
-async function load() {
-    const {settings = {enabled: false, minutes: 15, memoryMiB: 0}} =
-        await browser.storage.local.get("settings");
-    for (const id of fields) {
-        if (id === "enabled") field(id).checked = settings[id];
-        else field(id).value = settings[id];
+function element(tag, text, className) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+}
+
+function formatMemory(kib) {
+    if (!Number.isFinite(kib)) return "—";
+    if (kib >= 1024 * 1024) return `${(kib / (1024 * 1024)).toLocaleString("pt-BR", {maximumFractionDigits: 2})} GB`;
+    return `${Math.round(kib / 1024).toLocaleString("pt-BR")} MB`;
+}
+
+function report(id, message, error = false) {
+    const output = field(id);
+    output.textContent = message;
+    output.dataset.error = String(error);
+}
+
+function domainRules() {
+    const domain = domainSelect.value;
+    const saved = Object.hasOwn(settings.domains, domain) ? settings.domains[domain] : {};
+    field("domain-fields").disabled = !domain || !api;
+    field("protected").checked = saved?.protected === true;
+    field("domain-minutes").value = settingsPolicy.validMinutes(saved?.minutes) ? saved.minutes : "";
+    field("domain-minutes").placeholder = settings.minutes ? `Padrão: ${settings.minutes} min` : "Padrão desativado";
+    field("reset").disabled = !Object.hasOwn(settings.domains, domain);
+    report("domain-status", "");
+}
+
+function renderDomains() {
+    const selected = domainSelect.value;
+    const domains = [...new Set([
+        ...Object.keys(settings.domains),
+        ...snapshot.tabs.map((tab) => tab.domain).filter(Boolean),
+    ])].sort((a, b) => a.localeCompare(b, "pt-BR"));
+    const placeholder = element("option", "Selecione um domínio");
+    placeholder.value = "";
+    const options = domains.map((domain) => {
+        const option = element("option", domain);
+        option.value = domain;
+        return option;
+    });
+    domainSelect.replaceChildren(placeholder, ...options);
+    domainSelect.value = domains.includes(selected) ? selected : "";
+    if (domainSelect.value !== selected) domainRules();
+}
+
+function selectDomain(domain, event) {
+    domainSelect.value = domain;
+    domainRules();
+    if (event.detail === 0) domainSelect.focus();
+    else domainSelect.scrollIntoView({block: "nearest"});
+}
+
+function renderTabs() {
+    const text = field("search").value.trim().toLocaleLowerCase("pt-BR");
+    const tabs = snapshot.tabs.filter((tab) => `${tab.title ?? ""} ${tab.domain ?? ""}`.toLocaleLowerCase("pt-BR").includes(text));
+    const rows = tabs.map((tab) => {
+        const row = element("tr");
+        const name = element("td");
+        name.append(element("span", tab.title || "Aba sem título", "tab-name"),
+            element("span", tab.domain || "Domínio indisponível", "tab-domain"));
+
+        const state = element("td", tab.suspended ? "Suspensa" : tab.active ? "Selecionada" :
+            tab.audible ? "Com áudio" : "Segundo plano", "tab-state");
+        if (!tab.active && !tab.suspended && tab.backgroundSince) {
+            const minutes = Math.max(0, Math.floor((Date.now() - tab.backgroundSince) / 60000));
+            state.append(element("small", `${minutes} min`, "tab-time"));
+        }
+        const rss = element("td", formatMemory(tab.rssKiB), "rss");
+        const action = element("td");
+        if (tab.domain) {
+            const rule = settingsPolicy.ruleFor(settings, tab.domain);
+            const label = rule.protected ? "Protegido" : Object.hasOwn(settings.domains, tab.domain) ? "Personalizada" : "Padrão";
+            const button = element("button", label, "rule");
+            button.type = "button";
+            button.setAttribute("aria-label", `Editar regra de ${tab.domain}`);
+            button.addEventListener("click", (event) => selectDomain(tab.domain, event));
+            action.append(button);
+        } else {
+            action.textContent = "—";
+        }
+        row.append(name, state, rss, action);
+        return row;
+    });
+    field("tab-list").replaceChildren(...rows);
+    field("empty").hidden = rows.length > 0;
+    field("empty").textContent = !api ? "Abra esta página pelo botão da extensão no Safari." :
+        text ? "Nenhuma aba corresponde à busca." : "Nenhuma aba disponível.";
+}
+
+function renderSummary() {
+    const measured = snapshot.totalKiB != null && (snapshot.measuredTabs > 0 || snapshot.webTabs === 0);
+    const pressure = measured && snapshot.totalKiB > settingsPolicy.limitKiB;
+    field("used").textContent = measured ? formatMemory(snapshot.totalKiB) : "—";
+    field("tab-count").textContent = api ? snapshot.tabs.length : "—";
+    field("suspended-count").textContent = api ? snapshot.tabs.filter((tab) => tab.suspended).length : "—";
+    field("meter").value = snapshot.totalKiB ?? 0;
+    field("meter").closest(".usage").dataset.pressure = String(pressure);
+    const connection = field("connection");
+    connection.textContent = !api ? "Prévia" : snapshot.error ? "Medição indisponível" :
+        snapshot.totalKiB != null ? "App conectado" : "Verificando conexão";
+    connection.title = snapshot.error ?? "";
+    connection.dataset.state = !snapshot.error && snapshot.totalKiB != null ? "online" : "";
+    const coverage = snapshot.error ?? (!api ? "A medição fica disponível no Safari." :
+        snapshot.totalKiB == null ? "Aguardando leitura do app." :
+        `${snapshot.measuredTabs} de ${snapshot.webTabs} abas web medidas${pressure ? ". Acima do limite." : "."}`);
+    field("coverage").textContent = coverage;
+}
+
+function applyDefaults() {
+    field("enabled").checked = settings.enabled;
+    field("minutes").value = settings.minutes;
+}
+
+async function refresh() {
+    if (refreshing || !api) return;
+    refreshing = true;
+    const button = field("refresh");
+    button.disabled = true;
+    try {
+        const result = await api.runtime.sendMessage({type: "dashboard"});
+        if (!result || result.ok === false) throw new Error(result?.error ?? "O Safari não respondeu.");
+        snapshot = result;
+    } catch (error) {
+        snapshot = {...snapshot, totalKiB: null, error: error.message};
+    } finally {
+        renderDomains();
+        renderTabs();
+        renderSummary();
+        button.disabled = false;
+        refreshing = false;
     }
 }
 
-form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const settings = {
-        enabled: field("enabled").checked,
-        minutes: field("minutes").valueAsNumber,
-        memoryMiB: field("memoryMiB").valueAsNumber,
+function store(change, status, message) {
+    const apply = async () => {
+        const {settings: old} = await api.storage.local.get("settings");
+        settings = change(settingsPolicy.settingsFor(old));
+        await api.storage.local.set({settings});
+        applyDefaults();
+        renderDomains();
+        renderTabs();
+        domainRules();
+        report(status, message);
     };
-    if (settings.enabled && !settings.minutes && !settings.memoryMiB) {
-        status.textContent = "Ative pelo menos um critério.";
-        return;
-    }
+    writes = writes.catch(() => {}).then(apply);
+    writes.catch((error) => report(status, error.message, true));
+}
 
-    await browser.storage.local.set({settings});
-    try {
-        const result = await browser.runtime.sendMessage({type: "checkBridge"});
-        status.textContent = result?.ok ? "Configuração salva. App conectado." :
-            (result?.error ?? "O app não respondeu.");
-    } catch {
-        status.textContent = "Configuração salva. Abra o StopEatMyMemory no Mac.";
-    }
+field("defaults").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const enabled = field("enabled").checked;
+    const minutes = field("minutes").valueAsNumber;
+    if (!settingsPolicy.validMinutes(minutes)) return;
+    store((previous) => ({...previous, enabled, minutes}), "defaults-status", "Regra padrão salva.");
 });
 
-load().catch((error) => { status.textContent = error.message; });
+field("domain-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const domain = domainSelect.value;
+    const keep = field("protected").checked;
+    const minutes = field("domain-minutes").valueAsNumber;
+    if (!domain || (!Number.isNaN(minutes) && !settingsPolicy.validMinutes(minutes))) return;
+    const rule = {protected: keep, ...(Number.isNaN(minutes) ? {} : {minutes})};
+    store((previous) => ({...previous, domains: {...previous.domains, [domain]: rule}}),
+        "domain-status", `Regra salva para ${domain}.`);
+});
+
+field("reset").addEventListener("click", () => {
+    const domain = domainSelect.value;
+    if (!domain) return;
+    store((previous) => {
+        const domains = {...previous.domains};
+        delete domains[domain];
+        return {...previous, domains};
+    }, "domain-status", "Regra padrão restaurada.");
+});
+
+domainSelect.addEventListener("change", domainRules);
+field("search").addEventListener("input", renderTabs);
+field("refresh").addEventListener("click", refresh);
+
+async function start() {
+    if (api) {
+        const {settings: saved} = await api.storage.local.get("settings");
+        settings = settingsPolicy.settingsFor(saved);
+    }
+    applyDefaults();
+    domainRules();
+    renderSummary();
+    renderTabs();
+    if (api) {
+        await refresh();
+        setInterval(() => { if (!document.hidden) refresh(); }, 30000);
+    } else {
+        for (const control of document.querySelectorAll("button, select, #defaults input")) control.disabled = true;
+    }
+}
+
+start().catch((error) => report("defaults-status", error.message, true));

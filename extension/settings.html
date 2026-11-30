@@ -3,28 +3,99 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>StopEatMyMemory</title>
-  <style>
-    body { font: 14px system-ui; min-width: 280px; margin: 16px; color-scheme: light dark; }
-    form { display: grid; gap: 12px; }
-    label { display: grid; gap: 4px; }
-    label:has(input[type="checkbox"]) { display: flex; align-items: center; }
-    input, button { font: inherit; }
-    output { overflow-wrap: anywhere; }
-  </style>
+  <title>Configurações · StopEatMyMemory</title>
+  <link rel="stylesheet" href="settings.css">
+  <script src="policy.js" defer></script>
   <script src="settings.js" defer></script>
 </head>
 <body>
-  <form>
-    <label><input id="enabled" type="checkbox"> Suspender abas automaticamente</label>
-    <label>Minutos em segundo plano (0 desativa)
-      <input id="minutes" type="number" min="0" max="10080" required>
-    </label>
-    <label>Memória residente por aba em MiB (0 desativa)
-      <input id="memoryMiB" type="number" min="0" max="1048576" required>
-    </label>
-    <button>Salvar e verificar app</button>
-    <output aria-live="polite"></output>
-  </form>
+  <main class="workspace">
+    <header class="topbar">
+      <div class="brand">
+        <img src="icon-48.png" alt="" width="36" height="36">
+        <span>StopEatMyMemory</span>
+      </div>
+      <span id="connection" class="connection" role="status">Verificando conexão</span>
+    </header>
+
+    <div class="heading">
+      <h1>Abas e memória</h1>
+      <p>Veja o que está aberto no Safari e escolha quais domínios podem ser suspensos.</p>
+    </div>
+
+    <section class="overview" aria-label="Uso atual">
+      <div class="usage">
+        <div class="metric-label">Memória medida</div>
+        <div class="memory"><strong id="used">—</strong><span> / 2 GB</span></div>
+        <progress id="meter" max="2097152" value="0" aria-label="Memória medida em relação ao limite"></progress>
+        <p id="coverage">Aguardando leitura do app.</p>
+      </div>
+      <div class="stat">
+        <div class="metric-label">Abas abertas</div>
+        <strong id="tab-count">—</strong>
+        <p>Nas janelas acessíveis do Safari</p>
+      </div>
+      <div class="stat">
+        <div class="metric-label">Suspensas</div>
+        <strong id="suspended-count">—</strong>
+        <p>Recarregam quando você volta</p>
+      </div>
+    </section>
+
+    <div class="layout">
+      <section class="panel tabs-panel" aria-labelledby="tabs-heading">
+        <header class="section-header">
+          <h2 id="tabs-heading">Abas abertas</h2>
+          <button type="button" id="refresh">Atualizar</button>
+        </header>
+        <div class="search">
+          <label for="search">Buscar por título ou domínio</label>
+          <input id="search" type="search" placeholder="Ex.: youtube.com">
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">Aba</th><th scope="col">Estado</th><th scope="col">Memória</th><th scope="col">Regra</th></tr></thead>
+            <tbody id="tab-list"></tbody>
+          </table>
+          <p id="empty" class="empty" hidden></p>
+        </div>
+      </section>
+
+      <aside class="rules">
+        <section class="panel setting-panel" aria-labelledby="default-heading">
+          <h2 id="default-heading">Regra padrão</h2>
+          <form id="defaults">
+            <label class="check"><input id="enabled" type="checkbox"> Suspensão automática</label>
+            <label for="minutes">Inatividade em segundo plano</label>
+            <div class="with-unit"><input id="minutes" type="number" min="0" max="10080" value="15" required><span>min</span></div>
+            <p class="hint">0 desativa o tempo. Acima de 2 GB, o app prioriza as abas elegíveis em segundo plano há mais tempo.</p>
+            <button class="primary">Salvar regra padrão</button>
+            <output id="defaults-status" role="status"></output>
+          </form>
+        </section>
+
+        <section class="panel setting-panel" aria-labelledby="domain-heading">
+          <h2 id="domain-heading">Regra por domínio</h2>
+          <form id="domain-form">
+            <label for="domain">Domínio</label>
+            <select id="domain" required>
+              <option value="">Selecione um domínio</option>
+            </select>
+            <fieldset id="domain-fields" disabled>
+              <label class="check"><input id="protected" type="checkbox"> Manter abas deste domínio carregadas</label>
+              <label for="domain-minutes">Inatividade em segundo plano</label>
+              <div class="with-unit"><input id="domain-minutes" type="number" min="0" max="10080" placeholder="Regra padrão"><span>min</span></div>
+              <p class="hint">Vazio usa a regra padrão. 0 desativa a suspensão por tempo pra este domínio.</p>
+              <div class="form-actions">
+                <button type="submit" class="primary">Salvar domínio</button>
+                <button type="button" id="reset">Usar padrão</button>
+              </div>
+            </fieldset>
+            <output id="domain-status" role="status"></output>
+          </form>
+        </section>
+      </aside>
+    </div>
+  </main>
 </body>
 </html>

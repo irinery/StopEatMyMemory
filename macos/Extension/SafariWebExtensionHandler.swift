@@ -5,7 +5,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     func beginRequest(with context: NSExtensionContext) {
         let item = context.inputItems.first as? NSExtensionItem
         guard var request = item?.userInfo?[SFExtensionMessageKey] as? [String: Any],
-              let action = request["action"] as? String, ["check", "suspend"].contains(action),
+              let action = request["action"] as? String, ["check", "inventory", "suspend"].contains(action),
               let key = BridgeProtocol.key(in: Bundle(for: Self.self)) else {
             complete(context, with: ["ok": false, "error": "Mensagem nativa inválida."])
             return

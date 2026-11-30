@@ -33,6 +33,60 @@ async function bridge(action, payload = {}) {
     return result;
 }
 
+async function tabKey(tab) {
+    if (!settingsPolicy.domainFor(tab.url)) return null;
+    const data = new TextEncoder().encode(tab.url + "\n" + (tab.title ?? ""));
+    const hash = await crypto.subtle.digest("SHA-256", data);
+    return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function inventory(tabs) {
+    const measurements = new Map();
+    const keys = await Promise.all(tabs.map(async (tab) => [tab.id, await tabKey(tab)]));
+    const unique = [...new Set(keys.map(([, key]) => key).filter(Boolean))];
+    const matches = new Map();
+    let snapshot;
+    for (let start = 0; start < Math.max(unique.length, 1); start += 128) {
+        const result = await bridge("inventory", {keys: unique.slice(start, start + 128)});
+        snapshot = result;
+        for (const [key, data] of Object.entries(result.matches)) matches.set(key, data);
+    }
+    for (const [id, key] of keys) {
+        if (matches.has(key)) measurements.set(id, matches.get(key));
+    }
+    return {totalKiB: snapshot.totalKiB, measuredTabs: snapshot.measuredTabs, webTabs: snapshot.webTabs, measurements};
+}
+
+async function dashboard() {
+    await ready;
+    const [{settings}, tabs] = await Promise.all([
+        browser.storage.local.get("settings"), browser.tabs.query({}),
+    ]);
+    let metrics;
+    let error;
+    try {
+        metrics = await inventory(tabs);
+    } catch (failure) {
+        error = failure.message;
+    }
+    return {
+        settings: settingsPolicy.settingsFor(settings),
+        totalKiB: metrics?.totalKiB ?? null,
+        measuredTabs: metrics?.measuredTabs ?? 0,
+        webTabs: metrics?.webTabs ?? 0,
+        error,
+        tabs: tabs.map((tab) => {
+            const state = tabsById.get(tab.id);
+            return {
+                id: tab.id, title: tab.title,
+                domain: settingsPolicy.domainFor(tab.url) ?? settingsPolicy.domainFor(state?.suspension?.url),
+                active: tab.active, audible: tab.audible, suspended: state?.suspension?.phase === "suspended",
+                backgroundSince: state?.backgroundSince, rssKiB: metrics?.measurements.get(tab.id)?.rssKiB,
+            };
+        }),
+    };
+}
+
 function forgetSuspension(state) {
     delete state.suspension;
 }
@@ -99,7 +153,6 @@ async function scan() {
         const {settings} = await browser.storage.local.get("settings");
         const tabs = await browser.tabs.query({});
         const now = Date.now();
-        const candidates = [];
         const currentIds = new Set(tabs.map((tab) => tab.id));
         for (const id of tabsById.keys()) {
             if (!currentIds.has(id)) tabsById.delete(id);
@@ -116,26 +169,45 @@ async function scan() {
                 continue;
             }
             state.backgroundSince ??= now;
-            if (!settings?.enabled || state.suspension || tab.audible ||
-                tab.status !== "complete" || !pageURL(tab.url)) continue;
-            const expired = settings.minutes > 0 && now - state.backgroundSince >= settings.minutes * 60000;
-            if (!expired && !(settings.memoryMiB > 0)) continue;
-            candidates.push({id: tab.id, url: tab.url, title: tab.title ?? "",
-                minimumMiB: expired ? 0 : settings.memoryMiB});
         }
         await save();
+        const policy = settingsPolicy.settingsFor(settings);
+        if (!policy.enabled) return;
 
-        // Only a dispatched request may leave a pending record, even if the helper times out.
+        let snapshot;
+        try {
+            snapshot = await inventory(tabs);
+        } catch (error) {
+            console.warn(error.message);
+        }
+        let total = snapshot?.totalKiB ?? 0;
+        const candidates = settingsPolicy.candidates(tabs, tabsById, policy, snapshot?.measurements ?? new Map(), now);
         for (const candidate of candidates) {
+            const budgetOnly = !candidate.elapsed && !candidate.legacyLimit;
+            if (budgetOnly && (total <= settingsPolicy.limitKiB || !candidate.canSuspend)) continue;
+
             const tab = await browser.tabs.get(candidate.id).catch(() => null);
             if (!tab || tab.active || tab.audible || tab.status !== "complete" || tab.url !== candidate.url) continue;
             const state = stateFor(tab.id);
             if (state.suspension) continue;
+            const {settings: latest} = await browser.storage.local.get("settings");
+            const currentPolicy = settingsPolicy.settingsFor(latest);
+            const rule = settingsPolicy.ruleFor(currentPolicy, settingsPolicy.domainFor(tab.url));
+            if (!currentPolicy.enabled || rule.protected) continue;
+            const elapsed = rule.minutes > 0 && Date.now() - (state.backgroundSince ?? Date.now()) >= rule.minutes * 60000;
+            const memory = snapshot?.measurements.get(tab.id);
+            const legacyEligible = currentPolicy.memoryMiB > 0 && (!memory || memory.rssKiB >= currentPolicy.memoryMiB * 1024);
+            const pressure = !elapsed && !legacyEligible;
+            if (pressure && (total <= settingsPolicy.limitKiB || !candidate.canSuspend)) continue;
             const suspension = {url: tab.url, phase: "requesting", requestedAt: Date.now()};
             state.suspension = suspension;
             await save();
             try {
-                const result = await bridge("suspend", candidate);
+                const result = await bridge("suspend", {
+                    url: tab.url, title: tab.title ?? "", minimumMiB: elapsed || pressure ? 0 : currentPolicy.memoryMiB,
+                    pressure,
+                });
+                if (result.suspended) total = Math.max(0, total - (result.releasedKiB ?? candidate.rssKiB));
                 if (state.suspension !== suspension) continue;
                 if (!result.suspended || suspension.committed) forgetSuspension(state);
                 else suspension.phase = "suspended";
@@ -193,13 +265,21 @@ browser.webNavigation.onCommitted.addListener(async ({tabId, frameId, url}) => {
 });
 
 browser.runtime.onMessage.addListener((message, sender, reply) => {
-    if (sender.tab || message.type !== "checkBridge") return false;
-    bridge("check").then(reply, (error) => reply({ok: false, error: error.message}));
+    if (sender.id && sender.id !== browser.runtime.id) return false;
+    if (sender.tab && sender.url && sender.url !== browser.runtime.getURL("settings.html")) return false;
+    const task = message.type === "dashboard" ? dashboard() :
+        message.type === "checkBridge" ? bridge("check") : null;
+    if (!task) return false;
+    task.then(reply, (error) => reply({ok: false, error: error.message}));
     return true;
 });
 
+browser.action.onClicked.addListener(() => {
+    browser.runtime.openOptionsPage().catch(console.error);
+});
+
 browser.alarms.onAlarm.addListener((alarm) => {
-    if (alarm.name === alarmName) scan().catch(console.error);
+    if (alarm.name === alarmName) return scan().catch(console.error);
 });
 
 browser.alarms.get(alarmName).then((alarm) => {

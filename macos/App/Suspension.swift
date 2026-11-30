@@ -1,7 +1,11 @@
 import Foundation
 import Darwin
+import CryptoKit
 
 enum Suspension {
+    static let limitKiB = 2 * 1024 * 1024
+    static let webContent = #"^/System/Library/Frameworks/WebKit\.framework/(?:Versions/[^/]+/)?XPCServices/com\.apple\.WebKit\.WebContent\.xpc/Contents/MacOS/com\.apple\.WebKit\.WebContent$"#
+
     struct Tab: Decodable {
         let url: String
         let title: String
@@ -120,6 +124,52 @@ enum Suspension {
         }
     }
 
+    static func tabKey(url: String, name: String) -> String {
+        SHA256.hash(data: Data((url + "\n" + name).utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func residentMemory(for pids: Set<Int32>) throws -> [Int32: Int] {
+        guard !pids.isEmpty else { return [:] }
+        let data = try command("/bin/ps", ["-axo", "pid=,uid=,rss=,comm="], timeout: 2)
+        let executable = try! NSRegularExpression(pattern: webContent)
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").reduce(into: [:]) { result, row in
+            let fields = row.split(maxSplits: 3, whereSeparator: \.isWhitespace)
+            guard fields.count == 4, let pid = Int32(fields[0]), pids.contains(pid),
+                  uid_t(fields[1]) == getuid(), let rss = Int(fields[2]) else { return }
+            let path = String(fields[3])
+            if executable.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil {
+                result[pid] = rss
+            }
+        }
+    }
+
+    static func inventory(_ request: [String: Any], tabs: [Tab], memory: [Int32: Int]) -> [String: Any] {
+        let keys = Set(request["keys"] as? [String] ?? [])
+        let titled = tabs.map { (tab: $0, process: title($0.title)) }
+        let pidCounts = Dictionary(grouping: titled.compactMap { $0.process.pid }, by: { $0 }).mapValues(\.count)
+        let urlCounts = Dictionary(grouping: tabs, by: \.url).mapValues(\.count)
+        var matches: [String: [String: Any]] = [:]
+        var measured = 0
+        var webTabs = 0
+        for (tab, process) in titled {
+            guard let scheme = URLComponents(string: tab.url)?.scheme, ["http", "https"].contains(scheme) else { continue }
+            webTabs += 1
+            guard let pid = process.pid, let rss = memory[pid] else { continue }
+            measured += 1
+            let key = tabKey(url: tab.url, name: process.name)
+            guard keys.contains(key) else { continue }
+            matches[key] = ["rssKiB": rss,
+                            "canSuspend": !tab.selected && pidCounts[pid] == 1 && urlCounts[tab.url] == 1]
+        }
+        return ["totalKiB": memory.values.reduce(0, +), "measuredTabs": measured, "webTabs": webTabs, "matches": matches]
+    }
+
+    static func inventory(_ request: [String: Any]) throws -> [String: Any] {
+        let tabs = try tabs()
+        let memory = try residentMemory(for: Set(tabs.compactMap { title($0.title).pid }))
+        return inventory(request, tabs: tabs, memory: memory)
+    }
+
     static func suspend(_ request: [String: Any]) throws -> [String: Any] {
         func skip(_ reason: String) -> [String: Any] { ["suspended": false, "reason": reason] }
 
@@ -128,8 +178,8 @@ enum Suspension {
               let address = URLComponents(string: url), let scheme = address.scheme,
               ["http", "https"].contains(scheme), address.host != nil else { return skip("invalid-request") }
 
-        guard let pid = target(in: try tabs(), url: url, name: name) else { return skip("tab-not-confirmed") }
-        let webContent = #"^/System/Library/Frameworks/WebKit\.framework/(?:Versions/[^/]+/)?XPCServices/com\.apple\.WebKit\.WebContent\.xpc/Contents/MacOS/com\.apple\.WebKit\.WebContent$"#
+        let snapshot = try tabs()
+        guard let pid = target(in: snapshot, url: url, name: name) else { return skip("tab-not-confirmed") }
         guard let before = process(pid), before.uid == getuid(), before.path.range(of: webContent, options: .regularExpression) != nil
         else { return skip("not-webcontent") }
         guard before.rss >= minimum * 1024 else { return skip("below-threshold") }
@@ -138,7 +188,11 @@ enum Suspension {
 
         guard let current = process(pid), current.started == before.started, current.uid == before.uid,
               current.path == before.path, current.rss >= minimum * 1024 else { return skip("process-changed") }
+        if request["pressure"] as? Bool == true {
+            let memory = try residentMemory(for: Set(snapshot.compactMap { title($0.title).pid }))
+            guard memory.values.reduce(0, +) > limitKiB else { return skip("budget-recovered") }
+        }
         guard Darwin.kill(pid, SIGKILL) == 0 else { return skip("signal-failed") }
-        return ["suspended": true]
+        return ["suspended": true, "releasedKiB": current.rss]
     }
 }

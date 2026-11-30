@@ -20,6 +20,12 @@ struct SuspensionChecks {
         precondition(!Suspension.exclusiveEvidence("\(added)\n\(one)\n\(two)"))
         precondition(!Suspension.exclusiveEvidence("\(added)\n\(added)\n\(one)"))
         precondition(!Suspension.exclusiveEvidence(one))
+        let key = Suspension.tabKey(url: url, name: "Example")
+        let inventory = Suspension.inventory(["keys": [key]], tabs: [safe, shared], memory: [123: 1024])
+        let matches = inventory["matches"] as! [String: [String: Any]]
+        precondition(inventory["totalKiB"] as? Int == 1024)
+        precondition(inventory["measuredTabs"] as? Int == 2)
+        precondition(matches[key]?["canSuspend"] as? Bool == false)
         print("Validação nativa de título, seleção, PID compartilhado e logs passou.")
     }
 }
