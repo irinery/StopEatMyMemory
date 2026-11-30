@@ -10,7 +10,9 @@ Na janela do app, use **Abrir ajustes do Safari** pra ativar a extensão. No bui
 
 Use **Configurar PIDs** e aceite as permissões de Automação e Acessibilidade do macOS quando solicitadas. Se precisar reabrir o Safari pra mostrar os PIDs, o app pede confirmação. **Verificar configuração** mostra quantas abas têm PID visível. O app usa o menu interno do WebKit pra habilitar essa opção. [Menu de debug do WebKit](https://webkit.org/debugging-webkit/#debugging-webprocess)
 
-Clique no ícone da extensão pra abrir **Abas e memória**. Ali você vê as abas disponíveis no Safari, a memória medida, o estado e a regra vigente por domínio. A regra padrão é suspender após 15 minutos em segundo plano. Você pode salvar um tempo diferente por domínio ou proteger suas abas. Use 0 pra desativar o critério de tempo.
+Clique no ícone do Safari pra ver a memória medida no painel compacto. Abra **Configurações** pra listar as abas e salvar regras por domínio. A regra padrão é suspender após 15 minutos em segundo plano. Use 0 pra desativar o critério de tempo.
+
+Acima de 2 GB, **Congelar maior aba** suspende a aba com maior memória medida se o app confirmar o processo. Se ela estiver selecionada, o Safari muda para outra aba da janela, ou abre uma aba vazia quando necessário. A aba congelada fica aberta e recarrega ao ser selecionada novamente.
 
 Com a suspensão automática ativa, o teto global é 2 GB (2.048 MiB) de memória residente nos processos WebContent identificados. Cada PID entra uma única vez na soma. Acima do teto, a extensão tenta suspender as abas elegíveis mais antigas em segundo plano, mesmo antes do prazo de inatividade. O Safari pode ficar acima do teto se o app não conseguir medir ou suspender páginas suficientes. Abas selecionadas, protegidas, com áudio ou sem um processo exclusivo ficam abertas e carregadas. A verificação automática acontece a cada minuto.
 

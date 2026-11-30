@@ -31,7 +31,13 @@ function safari({phase = "suspended", tab = {}, sendNativeMessage, tabList, init
             get: async (id) => list.find((item) => item.id === id),
             query: async () => list,
             reload: async (id) => calls.push(["reload", id]),
-            update: async (id, options) => calls.push(["update", id, options.url]),
+            update: async (id, options) => {
+                if (!options.active) return calls.push(["update", id, options.url]);
+                const selected = list.find((tab) => tab.id === id);
+                for (const tab of list) if (tab.windowId === selected.windowId) tab.active = tab.id === id;
+                calls.push(["select", id]);
+                return selected;
+            },
         },
         webNavigation: {onCommitted: on("commit")},
         action: {onClicked: on("action")},
@@ -50,6 +56,7 @@ function safari({phase = "suspended", tab = {}, sendNativeMessage, tabList, init
         activate: () => registered.activate({tabId: 7, windowId: 1}),
         commit: (overrides) => registered.commit({tabId: 7, frameId: 0, url, ...overrides}),
         check: () => new Promise((resolve) => registered.message({type: "checkBridge"}, {}, resolve)),
+        freeze: (id) => new Promise((resolve) => registered.message({type: "freezeLargest", id}, {}, resolve)),
         alarm: () => registered.alarm({name: "suspend-inactive-tabs"}),
         tick: async () => {
             const [id, callback] = timers.entries().next().value;
@@ -72,7 +79,35 @@ test("o popup consulta o app por Native Messaging", async () => {
 
 const keyFor = (tab) => createHash("sha256").update(tab.url + "\n" + tab.title).digest("hex");
 const backgroundTab = (id, domain, overrides = {}) => ({
-    id, active: false, status: "complete", url: `https://${domain}/`, title: domain, ...overrides,
+    id, windowId: 1, active: false, status: "complete", url: `https://${domain}/`, title: domain, ...overrides,
+});
+
+test("move a aba selecionada com maior uso pro fundo antes do sinal", async () => {
+    const biggest = backgroundTab(1, "big.test", {active: true});
+    const other = backgroundTab(2, "other.test");
+    const app = safari({tabList: [biggest, other], initialStates: {}, sendNativeMessage: async (_, request) => {
+        if (request.action === "inventory") return {totalKiB: 2400000, largestKiB: 1700000,
+            matches: {[keyFor(biggest)]: {rssKiB: 1700000, manualEligible: true, pid: 123}}};
+        assert.equal(request.url, biggest.url);
+        assert.equal(request.expectedPID, 123);
+        assert.equal(biggest.active, false);
+        return {suspended: true};
+    }});
+    assert.equal((await app.freeze(biggest.id)).ok, true);
+    assert.deepEqual(app.calls, [["select", other.id]]);
+    assert.equal(app.saved()[biggest.id].suspension.phase, "suspended");
+});
+
+test("o congelamento manual recusa se o maior uso mudou", async () => {
+    const biggest = backgroundTab(1, "big.test", {active: true});
+    const other = backgroundTab(2, "other.test");
+    const app = safari({tabList: [biggest, other], initialStates: {}, sendNativeMessage: async (_, request) => {
+        assert.equal(request.action, "inventory");
+        return {totalKiB: 2400000, largestKiB: 1700000,
+            matches: {[keyFor(biggest)]: {rssKiB: 1700000, manualEligible: true, pid: 123}}};
+    }});
+    assert.equal((await app.freeze(other.id)).ok, false);
+    assert.deepEqual(app.calls, []);
 });
 
 test("acima de 2 GB suspende só o necessário, pela aba elegível mais antiga", async () => {

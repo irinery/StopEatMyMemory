@@ -26,6 +26,13 @@ struct SuspensionChecks {
         precondition(inventory["totalKiB"] as? Int == 1024)
         precondition(inventory["measuredTabs"] as? Int == 2)
         precondition(matches[key]?["canSuspend"] as? Bool == false)
+        let only = Suspension.Tab(url: url, title: safe.title, selected: true)
+        let urlKey = Suspension.measurementKey(url)
+        let fallback = Suspension.inventory(["keys": [urlKey]], tabs: [only], memory: [123: 1024])
+        let measuredByURL = (fallback["matches"] as! [String: [String: Any]])[urlKey]
+        precondition(measuredByURL?["pid"] as? Int32 == 123)
+        precondition(measuredByURL?["manualEligible"] as? Bool == true)
+        precondition(measuredByURL?["canSuspend"] as? Bool == false)
         print("Validação nativa de título, seleção, PID compartilhado e logs passou.")
     }
 }

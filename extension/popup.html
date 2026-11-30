@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StopEatMyMemory</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="policy.js" defer></script>
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><img src="icon-32.png" width="24" height="24" alt=""><strong>StopEatMyMemory</strong></header>
+    <section aria-label="Memória do Safari">
+      <p class="memory"><strong id="memory">—</strong> <span>/ 2 GB</span></p>
+      <progress id="meter" max="2097152" value="0" aria-label="Memória medida"></progress>
+      <p id="coverage">Medindo…</p>
+    </section>
+    <section id="pressure" hidden>
+      <p id="target"></p>
+      <button id="freeze" type="button">Congelar maior aba</button>
+    </section>
+    <p id="status" role="status"></p>
+    <footer>
+      <button id="refresh" type="button" aria-label="Atualizar memória" title="Atualizar memória">↻</button>
+      <button id="settings" type="button">Configurações</button>
+    </footer>
+  </main>
+</body>
+</html>

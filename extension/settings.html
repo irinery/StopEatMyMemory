@@ -20,7 +20,6 @@
 
     <div class="heading">
       <h1>Abas e memória</h1>
-      <p>Veja o que está aberto no Safari e escolha quais domínios podem ser suspensos.</p>
     </div>
 
     <section class="overview" aria-label="Uso atual">
@@ -33,12 +32,10 @@
       <div class="stat">
         <div class="metric-label">Abas abertas</div>
         <strong id="tab-count">—</strong>
-        <p>Nas janelas acessíveis do Safari</p>
       </div>
       <div class="stat">
         <div class="metric-label">Suspensas</div>
         <strong id="suspended-count">—</strong>
-        <p>Recarregam quando você volta</p>
       </div>
     </section>
 
@@ -68,7 +65,7 @@
             <label class="check"><input id="enabled" type="checkbox"> Suspensão automática</label>
             <label for="minutes">Inatividade em segundo plano</label>
             <div class="with-unit"><input id="minutes" type="number" min="0" max="10080" value="15" required><span>min</span></div>
-            <p class="hint">0 desativa o tempo. Acima de 2 GB, o app prioriza as abas elegíveis em segundo plano há mais tempo.</p>
+            <p class="hint">0 desativa o tempo.</p>
             <button class="primary">Salvar regra padrão</button>
             <output id="defaults-status" role="status"></output>
           </form>
@@ -85,7 +82,7 @@
               <label class="check"><input id="protected" type="checkbox"> Manter abas deste domínio carregadas</label>
               <label for="domain-minutes">Inatividade em segundo plano</label>
               <div class="with-unit"><input id="domain-minutes" type="number" min="0" max="10080" placeholder="Regra padrão"><span>min</span></div>
-              <p class="hint">Vazio usa a regra padrão. 0 desativa a suspensão por tempo pra este domínio.</p>
+              <p class="hint">Vazio usa o padrão. 0 desativa o tempo.</p>
               <div class="form-actions">
                 <button type="submit" class="primary">Salvar domínio</button>
                 <button type="button" id="reset">Usar padrão</button>

@@ -6,6 +6,7 @@ const ready = browser.storage.session.get("tabs").then(({tabs = {}}) => {
     for (const [id, state] of Object.entries(tabs)) tabsById.set(Number(id), state);
 });
 let scanning = false;
+let freezing = false;
 
 function stateFor(id) {
     if (!tabsById.has(id)) tabsById.set(id, {});
@@ -33,28 +34,42 @@ async function bridge(action, payload = {}) {
     return result;
 }
 
-async function tabKey(tab) {
-    if (!settingsPolicy.domainFor(tab.url)) return null;
-    const data = new TextEncoder().encode(tab.url + "\n" + (tab.title ?? ""));
-    const hash = await crypto.subtle.digest("SHA-256", data);
+async function measurementKey(value) {
+    const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
     return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 async function inventory(tabs) {
     const measurements = new Map();
-    const keys = await Promise.all(tabs.map(async (tab) => [tab.id, await tabKey(tab)]));
-    const unique = [...new Set(keys.map(([, key]) => key).filter(Boolean))];
+    const keys = await Promise.all(tabs.map(async (tab) => {
+        if (!settingsPolicy.domainFor(tab.url)) return [tab.id, []];
+        return [tab.id, await Promise.all([
+            measurementKey(tab.url + "\n" + (tab.title ?? "")), measurementKey(tab.url),
+        ])];
+    }));
+    const unique = [...new Set(keys.flatMap(([, hashes]) => hashes))];
     const matches = new Map();
     let snapshot;
     for (let start = 0; start < Math.max(unique.length, 1); start += 128) {
-        const result = await bridge("inventory", {keys: unique.slice(start, start + 128)});
-        snapshot = result;
-        for (const [key, data] of Object.entries(result.matches)) matches.set(key, data);
+        snapshot = await bridge("inventory", {keys: unique.slice(start, start + 128)});
+        for (const [key, data] of Object.entries(snapshot.matches)) matches.set(key, data);
     }
-    for (const [id, key] of keys) {
-        if (matches.has(key)) measurements.set(id, matches.get(key));
+    for (const [id, hashes] of keys) {
+        const match = hashes.map((hash) => matches.get(hash)).find(Boolean);
+        if (match) measurements.set(id, match);
     }
-    return {totalKiB: snapshot.totalKiB, measuredTabs: snapshot.measuredTabs, webTabs: snapshot.webTabs, measurements};
+    return {
+        totalKiB: snapshot.totalKiB, measuredTabs: snapshot.measuredTabs, webTabs: snapshot.webTabs,
+        largestKiB: snapshot.largestKiB, measurements,
+    };
+}
+
+function largestTab(tabs, metrics) {
+    if (!metrics || metrics.totalKiB <= settingsPolicy.limitKiB) return null;
+    return tabs.find((tab) => {
+        const measurement = metrics.measurements.get(tab.id);
+        return measurement && measurement.rssKiB === metrics.largestKiB && measurement.manualEligible;
+    }) ?? null;
 }
 
 async function dashboard() {
@@ -69,8 +84,10 @@ async function dashboard() {
     } catch (failure) {
         error = failure.message;
     }
+    const largest = largestTab(tabs, metrics);
     return {
         settings: settingsPolicy.settingsFor(settings),
+        largest: largest ? {id: largest.id, title: largest.title, rssKiB: metrics.largestKiB, active: largest.active} : null,
         totalKiB: metrics?.totalKiB ?? null,
         measuredTabs: metrics?.measuredTabs ?? 0,
         webTabs: metrics?.webTabs ?? 0,
@@ -145,9 +162,84 @@ async function resume(tabId) {
     }
 }
 
+async function requestSuspension(tab, options) {
+    const state = stateFor(tab.id);
+    if (state.suspension) return {suspended: false};
+    const suspension = {url: tab.url, phase: "requesting", requestedAt: Date.now()};
+    state.suspension = suspension;
+    await save();
+    try {
+        const result = await bridge("suspend", {url: tab.url, title: tab.title ?? "", ...options});
+        if (state.suspension === suspension) {
+            if (!result.suspended || suspension.committed) forgetSuspension(state);
+            else suspension.phase = "suspended";
+        }
+        return result;
+    } catch (error) {
+        // The reply may be lost after the signal.
+        const current = await browser.tabs.get(tab.id).catch(() => null);
+        if (state.suspension === suspension) {
+            if (current && (current.status === "unloaded" || !current.url)) suspension.phase = "suspended";
+            else forgetSuspension(state);
+        }
+        throw error;
+    } finally {
+        await save();
+        const current = await browser.tabs.get(tab.id).catch(() => null);
+        if (current?.active && state.suspension) scheduleResume(tab.id);
+    }
+}
+
+async function freezeLargest(expectedId) {
+    await ready;
+    if (scanning || freezing) throw new Error("Verificação em andamento. Tente novamente.");
+    freezing = true;
+    let target;
+    let alternative;
+    let suspended = false;
+    try {
+        const tabs = await browser.tabs.query({});
+        const metrics = await inventory(tabs);
+        target = largestTab(tabs, metrics);
+        if (!target || target.id !== expectedId) throw new Error("A aba com maior uso mudou. Atualize o painel.");
+        const current = await browser.tabs.get(target.id).catch(() => null);
+        if (!current || current.url !== target.url || stateFor(target.id).suspension) {
+            throw new Error("A aba mudou. Atualize o painel.");
+        }
+        if (current.active) {
+            const peers = await browser.tabs.query({windowId: target.windowId});
+            const next = peers.find((tab) => tab.id !== target.id && tab.status !== "unloaded" &&
+                !tabsById.get(tab.id)?.suspension);
+            alternative = next ? await browser.tabs.update(next.id, {active: true})
+                : await browser.tabs.create({windowId: target.windowId, active: true, url: "about:blank"});
+        }
+        const background = await browser.tabs.get(target.id).catch(() => null);
+        if (!background || background.active || background.url !== target.url) {
+            throw new Error("A aba não ficou em segundo plano.");
+        }
+        const result = await requestSuspension(background, {
+            minimumMiB: 0, expectedPID: metrics.measurements.get(target.id).pid,
+        });
+        suspended = result.suspended;
+        if (!suspended) throw new Error("Não foi possível confirmar um processo exclusivo pra essa aba.");
+        return {ok: true};
+    } finally {
+        try {
+            if (alternative && target && !suspended && !tabsById.get(target.id)?.suspension) {
+                const [current, fallback] = await Promise.all([
+                    browser.tabs.get(target.id).catch(() => null), browser.tabs.get(alternative.id).catch(() => null),
+                ]);
+                if (current?.url === target.url && fallback?.active) await browser.tabs.update(target.id, {active: true});
+            }
+        } finally {
+            freezing = false;
+        }
+    }
+}
+
 async function scan() {
     await ready;
-    if (scanning) return;
+    if (scanning || freezing) return;
     scanning = true;
     try {
         const {settings} = await browser.storage.local.get("settings");
@@ -199,29 +291,13 @@ async function scan() {
             const legacyEligible = currentPolicy.memoryMiB > 0 && (!memory || memory.rssKiB >= currentPolicy.memoryMiB * 1024);
             const pressure = !elapsed && !legacyEligible;
             if (pressure && (total <= settingsPolicy.limitKiB || !candidate.canSuspend)) continue;
-            const suspension = {url: tab.url, phase: "requesting", requestedAt: Date.now()};
-            state.suspension = suspension;
-            await save();
             try {
-                const result = await bridge("suspend", {
-                    url: tab.url, title: tab.title ?? "", minimumMiB: elapsed || pressure ? 0 : currentPolicy.memoryMiB,
-                    pressure,
+                const result = await requestSuspension(tab, {
+                    minimumMiB: elapsed || pressure ? 0 : currentPolicy.memoryMiB, pressure,
                 });
                 if (result.suspended) total = Math.max(0, total - (result.releasedKiB ?? candidate.rssKiB));
-                if (state.suspension !== suspension) continue;
-                if (!result.suspended || suspension.committed) forgetSuspension(state);
-                else suspension.phase = "suspended";
             } catch (error) {
-                // A lost response can happen after the signal. Check Safari's state before treating it as suspended.
-                const current = await browser.tabs.get(tab.id).catch(() => null);
-                if (state.suspension !== suspension) continue;
-                if (current && (current.status === "unloaded" || !current.url)) suspension.phase = "suspended";
-                else forgetSuspension(state);
                 console.warn(error.message);
-            } finally {
-                await save();
-                const current = await browser.tabs.get(tab.id).catch(() => null);
-                if (current?.active && state.suspension) scheduleResume(tab.id);
             }
         }
     } finally {
@@ -266,16 +342,14 @@ browser.webNavigation.onCommitted.addListener(async ({tabId, frameId, url}) => {
 
 browser.runtime.onMessage.addListener((message, sender, reply) => {
     if (sender.id && sender.id !== browser.runtime.id) return false;
-    if (sender.tab && sender.url && sender.url !== browser.runtime.getURL("settings.html")) return false;
+    if (sender.tab && sender.url && !["settings.html", "popup.html"].some((page) =>
+        sender.url === browser.runtime.getURL(page))) return false;
     const task = message.type === "dashboard" ? dashboard() :
-        message.type === "checkBridge" ? bridge("check") : null;
+        message.type === "checkBridge" ? bridge("check") :
+        message.type === "freezeLargest" && Number.isInteger(message.id) ? freezeLargest(message.id) : null;
     if (!task) return false;
     task.then(reply, (error) => reply({ok: false, error: error.message}));
     return true;
-});
-
-browser.action.onClicked.addListener(() => {
-    browser.runtime.openOptionsPage().catch(console.error);
 });
 
 browser.alarms.onAlarm.addListener((alarm) => {

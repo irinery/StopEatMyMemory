@@ -125,7 +125,11 @@ enum Suspension {
     }
 
     static func tabKey(url: String, name: String) -> String {
-        SHA256.hash(data: Data((url + "\n" + name).utf8)).map { String(format: "%02x", $0) }.joined()
+        measurementKey(url + "\n" + name)
+    }
+
+    static func measurementKey(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     static func residentMemory(for pids: Set<Int32>) throws -> [Int32: Int] {
@@ -156,12 +160,18 @@ enum Suspension {
             webTabs += 1
             guard let pid = process.pid, let rss = memory[pid] else { continue }
             measured += 1
-            let key = tabKey(url: tab.url, name: process.name)
-            guard keys.contains(key) else { continue }
-            matches[key] = ["rssKiB": rss,
-                            "canSuspend": !tab.selected && pidCounts[pid] == 1 && urlCounts[tab.url] == 1]
+            let unique = pidCounts[pid] == 1 && urlCounts[tab.url] == 1
+            let data: [String: Any] = ["rssKiB": rss, "pid": pid,
+                                       "manualEligible": unique, "canSuspend": !tab.selected && unique]
+            let titleKey = tabKey(url: tab.url, name: process.name)
+            if keys.contains(titleKey) { matches[titleKey] = data }
+            if urlCounts[tab.url] == 1 {
+                let urlKey = measurementKey(tab.url)
+                if keys.contains(urlKey) { matches[urlKey] = data }
+            }
         }
-        return ["totalKiB": memory.values.reduce(0, +), "measuredTabs": measured, "webTabs": webTabs, "matches": matches]
+        return ["totalKiB": memory.values.reduce(0, +), "largestKiB": memory.values.max() ?? 0,
+                "measuredTabs": measured, "webTabs": webTabs, "matches": matches]
     }
 
     static func inventory(_ request: [String: Any]) throws -> [String: Any] {
@@ -180,6 +190,7 @@ enum Suspension {
 
         let snapshot = try tabs()
         guard let pid = target(in: snapshot, url: url, name: name) else { return skip("tab-not-confirmed") }
+        if let expected = request["expectedPID"] as? Int32, expected != pid { return skip("process-changed") }
         guard let before = process(pid), before.uid == getuid(), before.path.range(of: webContent, options: .regularExpression) != nil
         else { return skip("not-webcontent") }
         guard before.rss >= minimum * 1024 else { return skip("below-threshold") }
