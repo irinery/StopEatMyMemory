@@ -84,14 +84,19 @@ enum Suspension {
 
     static func process(_ pid: Int32) -> ProcessInfo? {
         guard let data = try? command("/bin/ps", ["-p", String(pid), "-o", "uid=", "-o", "rss=", "-o", "lstart=", "-o", "comm="], timeout: 2) else { return nil }
-        let fields = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return processInfo(String(decoding: data, as: UTF8.self))
+    }
+
+    static func processInfo(_ row: String) -> ProcessInfo? {
+        let fields = row.trimmingCharacters(in: .whitespacesAndNewlines)
             .split(maxSplits: 7, whereSeparator: \.isWhitespace)
         guard fields.count == 8, let uid = uid_t(fields[0]), let rss = Int(fields[1]) else { return nil }
         let date = DateFormatter()
         date.locale = Locale(identifier: "en_US_POSIX")
         date.dateFormat = "EEE MMM d HH:mm:ss yyyy"
         guard let started = date.date(from: fields[2...6].joined(separator: " ")) else { return nil }
-        return ProcessInfo(uid: uid, rss: rss, started: started, path: String(fields[7]))
+        return ProcessInfo(uid: uid, rss: rss, started: started,
+                           path: fields[7].trimmingCharacters(in: .whitespaces))
     }
 
     static func exclusiveEvidence(_ log: String) -> Bool {

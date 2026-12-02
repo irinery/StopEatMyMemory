@@ -13,6 +13,10 @@ struct SuspensionChecks {
         precondition(Suspension.target(in: [safe, safe], url: url, name: "Example") == nil)
         precondition(Suspension.target(in: [safe], url: url, name: "Título mudou") == nil)
 
+        let path = "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent"
+        let process = Suspension.processInfo("  501   7536 Wed Dec  2 14:47:46 2026     \(path)")
+        precondition(process?.uid == 501 && process?.rss == 7536 && process?.path == path)
+
         let added = "WebProcessProxy::addExistingWebPage:"
         let one = "(pageCount=1, remotePageCount=0, provisionalPageCount=0, suspendedPageCount=0)"
         let two = "(pageCount=2, remotePageCount=0, provisionalPageCount=0, suspendedPageCount=0)"
