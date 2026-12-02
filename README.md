@@ -6,7 +6,9 @@ Extensão do Safari para macOS que suspende abas em segundo plano pelo PID do We
 
 Abra `StopEatMyMemory.app`. O auxiliar começa a rodar junto com o app. Você pode fechar a janela enquanto usa a extensão e encerrar o auxiliar com ⌘Q.
 
-Na janela do app, use **Abrir ajustes do Safari** pra ativar a extensão. No build local, o Safari exige **Permitir extensões não assinadas** em **Safari → Ajustes → Desenvolvedor**. Em seguida, conceda acesso aos sites em que quer usar a extensão. [Como rodar extensões no Safari](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension)
+Na janela do app, use **Abrir ajustes do Safari** pra ativar a extensão. No build ad hoc, ela só aparece enquanto **Permitir extensões não assinadas** estiver marcado em **Safari → Ajustes → Desenvolvimento**. O Safari redefine essa opção ao encerrar. Pra uso recorrente, gere um build com assinatura de desenvolvimento. Ative a extensão nos perfis em que quer usá-la e conceda acesso aos sites. [Como rodar extensões no Safari](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension)
+
+O status **Auxiliar em execução** confirma que o app está ouvindo no loopback. A contagem e a suspensão automáticas dependem da extensão ativa no Safari e da opção **Suspensão automática** salva nas configurações da extensão.
 
 Use **Configurar PIDs** e aceite as permissões de Automação e Acessibilidade do macOS quando solicitadas. Se precisar reabrir o Safari pra mostrar os PIDs, o app pede confirmação. **Verificar configuração** mostra quantas abas têm PID visível. O app usa o menu interno do WebKit pra habilitar essa opção. [Menu de debug do WebKit](https://webkit.org/debugging-webkit/#debugging-webprocess)
 
@@ -26,7 +28,13 @@ Pra compilar, use macOS com Xcode e XcodeGen.
 sh build.sh
 ```
 
-O script imprime o caminho do `.app`, com a extensão, a logo azul e o auxiliar nativo já dentro do pacote. O app local usa assinatura ad hoc.
+O script imprime o caminho do `.app`, com a extensão, a logo azul e o auxiliar nativo já dentro do pacote. Por padrão, usa assinatura ad hoc. Pra assinar o app e a extensão com um certificado de desenvolvimento disponível no Chaves, consulte `security find-identity -v -p codesigning` e passe o identificador da identidade:
+
+```sh
+SAFARI_SIGN_IDENTITY='<hash da identidade Apple Development>' sh build.sh
+```
+
+Se precisar informar o time do certificado ao Xcode, passe também `SAFARI_DEVELOPMENT_TEAM`.
 
 ## Verificar
 

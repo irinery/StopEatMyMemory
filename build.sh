@@ -38,10 +38,20 @@ printf '%s\n' '{"info":{"author":"xcode","version":1}}' > "$app/Icons.xcassets/C
 } > "$iconset/Contents.json"
 
 (cd "$build_dir" && xcodegen generate)
+
+if [ -n "${SAFARI_SIGN_IDENTITY:-}" ]; then
+    set -- "CODE_SIGN_IDENTITY=$SAFARI_SIGN_IDENTITY"
+    if [ -n "${SAFARI_DEVELOPMENT_TEAM:-}" ]; then
+        set -- "$@" "DEVELOPMENT_TEAM=$SAFARI_DEVELOPMENT_TEAM"
+    fi
+else
+    set --
+fi
+
 xcodebuild -quiet \
     -project "$build_dir/StopEatMyMemory.xcodeproj" \
     -scheme StopEatMyMemory \
     -destination 'platform=macOS' \
-    -derivedDataPath "$build_dir/build" build
+    -derivedDataPath "$build_dir/build" "$@" build
 
 printf '\nApp gerado em %s\n' "$build_dir/build/Build/Products/Debug/StopEatMyMemory.app"
