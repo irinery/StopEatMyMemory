@@ -140,11 +140,19 @@ enum Suspension {
         let date = DateFormatter()
         date.locale = Locale(identifier: "en_US_POSIX")
         date.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        let predicate = #"process == "Safari" AND subsystem == "com.apple.WebKit" AND ((eventMessage CONTAINS "[PID="#
-            + String(pid) + #"]" AND (eventMessage CONTAINS "pageCount=" OR eventMessage CONTAINS "addExistingWebPage:" OR eventMessage CONTAINS "didFinishLaunching:")) OR eventMessage CONTAINS "[PID=0] WebProcessProxy::addExistingWebPage:")"#
+        let source = #"process == "Safari" AND subsystem == "com.apple.WebKit" AND category == "Process""#
+        let predicate = source + #" AND eventMessage CONTAINS "[PID="# + String(pid)
+            + #"]" AND (eventMessage CONTAINS "pageCount=" OR eventMessage CONTAINS "addExistingWebPage:" OR eventMessage CONTAINS "didFinishLaunching:")"#
         let start = date.string(from: since.addingTimeInterval(-1))
-        let data = try command("/usr/bin/log", ["show", "--start", start, "--style", "compact", "--predicate", predicate], timeout: 5)
-        return exclusiveEvidence(String(decoding: data, as: UTF8.self), pid: pid)
+        let options = ["show", "--start", start, "--style", "compact"]
+        let data = try command("/usr/bin/log", options + ["--predicate", predicate], timeout: 8)
+        let history = String(decoding: data, as: UTF8.self)
+        guard history.contains("WebProcessProxy::didFinishLaunching:") else { return exclusiveEvidence(history) }
+
+        let end = date.string(from: since.addingTimeInterval(2))
+        let prelaunch = source + #" AND eventMessage CONTAINS "[PID=0] WebProcessProxy::addExistingWebPage:""#
+        let early = try command("/usr/bin/log", options + ["--end", end, "--predicate", prelaunch], timeout: 5)
+        return exclusiveEvidence(history + "\n" + String(decoding: early, as: UTF8.self), pid: pid)
     }
 
     static func check(timeout: Double = 3) -> [String: Any] {
