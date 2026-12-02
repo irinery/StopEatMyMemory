@@ -1,5 +1,6 @@
 import AppKit
 import SafariServices
+import ServiceManagement
 import SwiftUI
 
 @main
@@ -35,6 +36,8 @@ final class SetupModel: ObservableObject {
     @Published var extensionStatus = "Consulta pendente."
     @Published var pidReady = false
     @Published var extensionReady = false
+    @Published private(set) var loginStatus = SMAppService.mainApp.status
+    @Published private(set) var loginError: String?
     @Published var busy = false
     private let server = BridgeServer()
 
@@ -58,6 +61,21 @@ final class SetupModel: ObservableObject {
                 self?.extensionStatus = state?.isEnabled == true ? "Extensão ativa." : "Ative a extensão nos ajustes do Safari."
             }
         }
+    }
+
+    func refreshLoginStatus() {
+        loginStatus = SMAppService.mainApp.status
+        if loginStatus == .enabled { loginError = nil }
+    }
+
+    func enableAtLogin() {
+        loginError = nil
+        do {
+            try SMAppService.mainApp.register()
+        } catch {
+            loginError = error.localizedDescription
+        }
+        refreshLoginStatus()
     }
 
     func check() async {
@@ -158,6 +176,19 @@ struct SetupView: View {
                 Task { confirmRestart = await model.configure() }
             } label: { Text("Configurar PIDs") }
 
+            if model.loginStatus == .enabled {
+                Label("Auxiliar inicia no login", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            } else if model.loginStatus == .requiresApproval {
+                setting("Início no login", detail: "Autorize o app nos Itens de Início do macOS.", ready: false) {
+                    SMAppService.openSystemSettingsLoginItems()
+                } label: { Text("Abrir Itens de Início") }
+            } else {
+                setting("Início no login", detail: model.loginError ?? "Abra o auxiliar ao entrar no macOS.", ready: false) {
+                    model.enableAtLogin()
+                } label: { Text("Ativar no login") }
+            }
+
             Divider()
 
             HStack {
@@ -170,7 +201,10 @@ struct SetupView: View {
         .frame(width: 520)
         .disabled(model.busy)
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { model.checkExtension() }
+            if phase == .active {
+                model.checkExtension()
+                model.refreshLoginStatus()
+            }
         }
         .alert("Reabrir o Safari para configurar os PIDs?", isPresented: $confirmRestart) {
             Button("Reabrir Safari") { Task { _ = await model.configure(restart: true) } }

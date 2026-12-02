@@ -4,7 +4,7 @@ Extensão do Safari para macOS que suspende abas em segundo plano pelo PID do We
 
 ## Rodar no macOS
 
-Abra `StopEatMyMemory.app`. O auxiliar começa a rodar junto com o app. Você pode fechar a janela enquanto usa a extensão e encerrar o auxiliar com ⌘Q.
+Abra `StopEatMyMemory.app` e clique em **Ativar no login** uma vez. O macOS passa a abrir o app e o auxiliar quando você entra na sessão. Você pode fechar a janela enquanto usa a extensão. Pra desativar a abertura automática, use **Ajustes do Sistema → Geral → Itens de Início e Extensões**.
 
 Na janela do app, use **Abrir ajustes do Safari** pra ativar a extensão. No build ad hoc, ela só aparece enquanto **Permitir extensões não assinadas** estiver marcado em **Safari → Ajustes → Desenvolvimento**. O Safari redefine essa opção ao encerrar. Pra uso recorrente, gere um build com assinatura de desenvolvimento. Ative a extensão nos perfis em que quer usá-la e conceda acesso aos sites. [Como rodar extensões no Safari](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension)
 
