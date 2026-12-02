@@ -104,14 +104,47 @@ enum Suspension {
             == ["1", "0", "0", "0"]
     }
 
+    static func exclusiveEvidence(_ log: String, pid: Int32) -> Bool {
+        let lines = log.split(separator: "\n")
+        let pidMarker = "[PID=\(pid)]"
+        let processLines = lines.filter { $0.contains(pidMarker) }
+        let launches = processLines.filter { $0.contains("WebProcessProxy::didFinishLaunching:") }
+        let prefix = try! NSRegularExpression(pattern: #"^(.{23})\s+\S+\s+(Safari\[\d+:)[^\]]+\].* (0x[0-9a-fA-F]+) - \[PID="#)
+
+        // WebKit can attach the initial page before the OS assigns the child PID.
+        // Match that event to the same Safari process and proxy right before launch.
+        let clock = DateFormatter()
+        clock.locale = Locale(identifier: "en_US_POSIX")
+        clock.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        func identity(_ line: Substring) -> (time: Date, proxy: String)? {
+            let event = String(line)
+            let fields = event as NSString
+            guard let match = prefix.firstMatch(in: event, range: NSRange(location: 0, length: fields.length)),
+                  let time = clock.date(from: fields.substring(with: match.range(at: 1))) else { return nil }
+            let proxy = fields.substring(with: match.range(at: 2)) + fields.substring(with: match.range(at: 3))
+            return (time, proxy)
+        }
+        var evidence = processLines
+        if launches.count == 1, let launch = identity(launches[0]) {
+            evidence += lines.filter { line in
+                guard line.contains("[PID=0] WebProcessProxy::addExistingWebPage:"),
+                      let added = identity(line), added.proxy == launch.proxy else { return false }
+                let elapsed = launch.time.timeIntervalSince(added.time)
+                return elapsed >= 0 && elapsed <= 1
+            }
+        }
+        return exclusiveEvidence(evidence.joined(separator: "\n"))
+    }
+
     static func exclusive(_ pid: Int32, since: Date) throws -> Bool {
         let date = DateFormatter()
         date.locale = Locale(identifier: "en_US_POSIX")
         date.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        let predicate = #"process == "Safari" AND subsystem == "com.apple.WebKit" AND eventMessage CONTAINS "[PID="#
-            + String(pid) + #"]" AND (eventMessage CONTAINS "pageCount=" OR eventMessage CONTAINS "addExistingWebPage:")"#
-        let data = try command("/usr/bin/log", ["show", "--start", date.string(from: since), "--style", "compact", "--predicate", predicate], timeout: 5)
-        return exclusiveEvidence(String(decoding: data, as: UTF8.self))
+        let predicate = #"process == "Safari" AND subsystem == "com.apple.WebKit" AND ((eventMessage CONTAINS "[PID="#
+            + String(pid) + #"]" AND (eventMessage CONTAINS "pageCount=" OR eventMessage CONTAINS "addExistingWebPage:" OR eventMessage CONTAINS "didFinishLaunching:")) OR eventMessage CONTAINS "[PID=0] WebProcessProxy::addExistingWebPage:")"#
+        let start = date.string(from: since.addingTimeInterval(-1))
+        let data = try command("/usr/bin/log", ["show", "--start", start, "--style", "compact", "--predicate", predicate], timeout: 5)
+        return exclusiveEvidence(String(decoding: data, as: UTF8.self), pid: pid)
     }
 
     static func check(timeout: Double = 3) -> [String: Any] {

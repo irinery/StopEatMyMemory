@@ -20,6 +20,17 @@ struct SuspensionChecks {
         precondition(!Suspension.exclusiveEvidence("\(added)\n\(one)\n\(two)"))
         precondition(!Suspension.exclusiveEvidence("\(added)\n\(added)\n\(one)"))
         precondition(!Suspension.exclusiveEvidence(one))
+
+        let prelaunch = "2026-12-02 14:47:46.262 Df Safari[20756:c9dbec] 0x11b7ba900 - [PID=0] \(added)"
+        let launch = "2026-12-02 14:47:46.291 Df Safari[20756:c9dbec] 0x11b7ba900 - [PID=123] WebProcessProxy::didFinishLaunching:"
+        let count = "2026-12-02 14:47:46.350 Df Safari[20756:c9dbec] 0x11b7ba900 - [PID=123] WebProcessProxy::canTerminateAuxiliaryProcess: \(one)"
+        let trace = [prelaunch, launch, count]
+        precondition(Suspension.exclusiveEvidence(trace.joined(separator: "\n"), pid: 123))
+        precondition(!Suspension.exclusiveEvidence([prelaunch, prelaunch, launch, count].joined(separator: "\n"), pid: 123))
+        let differentProxy = prelaunch.replacingOccurrences(of: "0x11b7ba900", with: "0x22b7ba900")
+        precondition(!Suspension.exclusiveEvidence([differentProxy, launch, count].joined(separator: "\n"), pid: 123))
+        let earlier = prelaunch.replacingOccurrences(of: "14:47:46.262", with: "14:47:44.262")
+        precondition(!Suspension.exclusiveEvidence([earlier, launch, count].joined(separator: "\n"), pid: 123))
         let key = Suspension.tabKey(url: url, name: "Example")
         let inventory = Suspension.inventory(["keys": [key]], tabs: [safe, shared], memory: [123: 1024])
         let matches = inventory["matches"] as! [String: [String: Any]]
