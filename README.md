@@ -1,43 +1,53 @@
 # StopEatMyMemory
 
-Extensão do Safari para macOS que suspende abas em segundo plano pelo PID do WebContent. Quando você volta pra aba, a extensão espera a recarga do Safari e dispara uma recarga na mesma aba se for preciso. O site controla o player.
+Extensão do Safari para macOS que libera memória de abas em segundo plano. As abas continuam abertas e voltam a carregar quando são selecionadas. O auxiliar nativo roda em segundo plano, sem ícone no Dock.
 
-## Rodar no macOS
+## Instalar a versão 0.1.0
 
-Abra `StopEatMyMemory.app` e clique em **Ativar no login** uma vez. O auxiliar passa a iniciar em segundo plano, sem aparecer no Dock. Pra abrir a configuração do app pelo Safari, use **Configurações → Configurar auxiliar**. Pra desativar a abertura automática, use **Ajustes do Sistema → Geral → Itens de Início e Extensões**.
+O primeiro release inclui um ZIP universal com assinatura ad hoc para Macs Apple Silicon e Intel. O mínimo configurado no build é macOS 14 Sonoma. O fluxo de suspensão foi validado no Safari 26.6.2 em Apple Silicon.
 
-Na janela do app, use **Abrir ajustes do Safari** pra ativar a extensão. No build ad hoc, ela só aparece enquanto **Permitir extensões não assinadas** estiver marcado em **Safari → Ajustes → Desenvolvimento**. O Safari redefine essa opção ao encerrar. Pra uso recorrente, gere um build com assinatura de desenvolvimento. Ative a extensão nos perfis em que quer usá-la e conceda acesso aos sites. [Como rodar extensões no Safari](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension)
+1. Baixe `StopEatMyMemory-v0.1.0-macOS-universal-ad-hoc.zip` nos [Releases do GitHub](https://github.com/irinery/StopEatMyMemory/releases/tag/v0.1.0). O arquivo `.sha256` acompanha o ZIP.
+2. Extraia o ZIP, abra o Terminal na pasta extraída e rode `sh Instalar.sh`. O script copia o app para `~/Applications`, gera uma chave exclusiva para essa instalação e assina o app e a extensão localmente.
+3. Abra o StopEatMyMemory pelo Finder em `~/Applications`. O build ad hoc é distribuído sem notarização. O macOS pode exigir aprovação na primeira abertura e Macs gerenciados podem bloquear esse tipo de instalação. [Como o macOS trata apps baixados](https://support.apple.com/pt-br/102445)
+4. No Safari, habilite **Ajustes → Avançado → Mostrar recursos para desenvolvedores da web**. Depois marque **Ajustes → Desenvolvimento → Permitir extensões não assinadas**. O Safari redefine essa opção ao encerrar. Marque novamente quando abrir o Safari. [Como rodar extensões no Safari](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension)
+5. Em **Safari → Ajustes → Extensões**, ative o StopEatMyMemory nos perfis que vai usar e conceda acesso aos sites que quer gerenciar. [Permissões de extensões](https://developer.apple.com/documentation/safariservices/managing-safari-web-extension-permissions)
+6. Na janela do auxiliar, clique em **Configurar PIDs**. Autorize Automação e, quando solicitado, Acessibilidade. A opção **Verificar configuração** informa quantas abas têm PID visível. Clique em **Ativar no login** se quiser que o auxiliar suba em segundo plano ao entrar no macOS. [Menu de debug do WebKit](https://webkit.org/debugging-webkit/#debugging-webprocess)
 
-O status **Auxiliar em execução** confirma que o app está ouvindo no loopback. A contagem e a suspensão automáticas dependem da extensão ativa no Safari e da opção **Suspensão automática** salva nas configurações da extensão.
+Pra comparar o checksum, rode o comando abaixo na pasta que contém o ZIP e o arquivo de checksum.
 
-Use **Configurar PIDs** e aceite as permissões de Automação e Acessibilidade do macOS quando solicitadas. Se precisar reabrir o Safari pra mostrar os PIDs, o app pede confirmação. **Verificar configuração** mostra quantas abas têm PID visível. O app usa o menu interno do WebKit pra habilitar essa opção. [Menu de debug do WebKit](https://webkit.org/debugging-webkit/#debugging-webprocess)
+```sh
+shasum -a 256 -c StopEatMyMemory-v0.1.0-macOS-universal-ad-hoc.zip.sha256
+```
 
-Clique no ícone do Safari pra ver a memória medida no painel compacto. Abra **Configurações** pra listar as abas, salvar regras por domínio e usar **Congelar aba** na linha de uma página elegível. O botão funciona abaixo de 2 GiB e informa quando o processo não pôde ser confirmado. Com a suspensão automática ligada, a regra padrão suspende abas elegíveis após 15 minutos em segundo plano, mesmo abaixo de 2 GiB. Use 0 pra desativar o critério de tempo.
+Pra atualizar uma instalação ad hoc, encerre o auxiliar, mova o app anterior para outra pasta e rode o instalador do novo ZIP. O instalador recusa sobrescrever um app existente.
 
-Acima de 2 GB, **Congelar maior aba** suspende a aba com maior memória medida se o app confirmar o processo. Se ela estiver selecionada, o Safari muda para outra aba da janela, ou abre uma aba vazia quando necessário. A aba congelada fica aberta e recarrega ao ser selecionada novamente.
+## Usar no Safari
 
-Com a suspensão automática ativa, o teto global é 2 GB (2.048 MiB) de memória residente nos processos WebContent identificados. Cada PID entra uma única vez na soma. Acima do teto, a extensão tenta suspender as abas elegíveis mais antigas em segundo plano, mesmo antes do prazo de inatividade. O Safari pode ficar acima do teto se o app não conseguir medir ou suspender páginas suficientes. Abas selecionadas, protegidas, com áudio ou sem um processo exclusivo ficam abertas e carregadas. A verificação automática acontece a cada minuto.
+Clique no ícone da extensão e abra **Configurações**. A página **Abas e memória** lista as abas do perfil e mostra quanto dos processos WebContent do Safari o auxiliar conseguiu medir.
 
-A extensão conversa com o app por Native Messaging. O canal entre os dois componentes nativos é restrito ao loopback e autenticado com uma chave gerada no build. [Native Messaging no Safari](https://developer.apple.com/documentation/safariservices/messaging-between-the-app-and-javascript-in-a-safari-web-extension)
+- **Suspensão automática.** Marque a opção e salve a regra. A extensão verifica a cada minuto. Por padrão, uma aba elegível pode ser suspensa após 15 minutos em segundo plano, mesmo abaixo de 2 GiB. Use 0 pra desativar o critério de inatividade.
+- **Regras por domínio.** Configure outro prazo ou deixe um domínio protegido da suspensão automática. Abas selecionadas, com áudio ou com processo compartilhado ficam fora da suspensão automática.
+- **Congelar aba.** Use o botão na linha de uma aba elegível. A ação funciona abaixo de 2 GiB. Acima desse teto, o painel compacto também oferece **Congelar maior aba** quando consegue confirmar um alvo.
+- **Configurar auxiliar.** Abre a janela do app pelo Safari. Pra mudar o início automático, use **Ajustes do Sistema → Geral → Itens de Início e Extensões**.
 
-## Gerar o app
+## Como funciona e quais são os limites
 
-Pra compilar, use macOS com Xcode e XcodeGen.
+O auxiliar associa abas a PIDs de WebContent e soma o RSS identificado uma vez por processo. O teto de 2 GiB vale pra essa soma. Acima dele, a extensão tenta suspender abas elegíveis mais antigas mesmo antes do prazo de inatividade. O resultado depende da cobertura de medição e da confirmação de processos exclusivos. Abas restauradas pelo Safari podem aparecer sem processo mensurável.
+
+A suspensão encerra o WebContent da aba e mantém a aba no Safari. Ao selecionar a aba de novo, a página é recarregada. Rascunhos e outras informações que o site mantinha só em memória podem se perder. O estado do player depende do site.
+
+A extensão usa Native Messaging para acessar o auxiliar. Os componentes nativos trocam mensagens por loopback com uma chave local. As regras ficam no armazenamento da extensão, e o painel de suspensões representa a sessão atual do Safari. [Native Messaging no Safari](https://developer.apple.com/documentation/safariservices/messaging-between-the-app-and-javascript-in-a-safari-web-extension)
+
+## Compilar e verificar
+
+Instale Xcode e XcodeGen. Rode `sh build.sh` pra gerar um app local ad hoc com sua própria chave. Pra usar um certificado Apple Development já disponível no Chaves, consulte `security find-identity -v -p codesigning` e passe o hash ao compilar. Se o Xcode precisar do time, passe também `SAFARI_DEVELOPMENT_TEAM`.
 
 ```sh
 sh build.sh
-```
-
-O script imprime o caminho do `.app`, com a extensão, a logo azul e o auxiliar nativo já dentro do pacote. Por padrão, usa assinatura ad hoc. Pra assinar o app e a extensão com um certificado de desenvolvimento disponível no Chaves, consulte `security find-identity -v -p codesigning` e passe o identificador da identidade:
-
-```sh
 SAFARI_SIGN_IDENTITY='<hash da identidade Apple Development>' sh build.sh
 ```
 
-Se precisar informar o time do certificado ao Xcode, passe também `SAFARI_DEVELOPMENT_TEAM`.
-
-## Verificar
-
+Rode os testes a partir da raiz do repositório.
 
 ```sh
 node --test tests/background.test.js
@@ -47,6 +57,8 @@ swiftc macos/App/Suspension.swift tests/SuspensionChecks.swift -o "$test_dir/che
 "$test_dir/check"
 ```
 
-No protótipo anterior ao app standalone, com a extensão temporária ativa no Safari 26.6.2, o vídeo do YouTube estava pausado em 29:12. Em segundo plano, a extensão solicitou a suspensão e o auxiliar encerrou o WebContent `19084`. Quando a aba foi selecionada, o Safari registrou uma recarga do documento principal na mesma aba em um novo processo (`19651`). O total de abas da janela continuou em 10.
+Pra preparar uma distribuição, mantenha a versão do manifesto e a do projeto macOS iguais e rode `sh release/package.sh`. O comando gera um ZIP de Release e seu checksum em `.build/`. O instalador provisiona a chave local ao preparar a cópia do pacote público. Os releases usam tags no formato `vMajor.Minor.Patch`.
 
-Depois da recarga, o player começou a tocar perto de 27:29, o timestamp que já estava na URL. Nenhum comando de reprodução, pausa ou busca foi enviado na reativação.
+## Licença
+
+O código-fonte está disponível sob uma licença própria que permite uso não comercial e redistribuição gratuita de cópias inalteradas. A licença exige autorização por escrito para alterações e uso comercial. [Leia a licença completa](LICENSE).

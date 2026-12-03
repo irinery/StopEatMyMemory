@@ -13,7 +13,19 @@ mkdir -p "$iconset" "$extension"
 cp "$project_dir/native/safari-tabs.js" "$app/"
 cp -R "$project_dir/extension/." "$extension/"
 
-(umask 077; openssl rand -hex 32 > "$app/BridgeKey.txt")
+if [ "${SAFARI_PUBLIC_BUILD:-0}" = 1 ]; then
+    if [ -n "${SAFARI_SIGN_IDENTITY:-}" ]; then
+        printf '%s\n' 'O pacote público exige assinatura ad hoc.' >&2
+        exit 1
+    fi
+    configuration=Release
+    : > "$app/BridgeKey.txt"
+    set -- 'ARCHS=arm64 x86_64' ONLY_ACTIVE_ARCH=NO
+else
+    configuration=Debug
+    (umask 077; openssl rand -hex 32 > "$app/BridgeKey.txt")
+    set --
+fi
 cp "$app/BridgeKey.txt" "$extension/BridgeKey.txt"
 for size in 16 32 48 128; do
     sips -z "$size" "$size" "$project_dir/assets/logo.png" --out "$extension/icon-$size.png" >/dev/null
@@ -44,14 +56,13 @@ if [ -n "${SAFARI_SIGN_IDENTITY:-}" ]; then
     if [ -n "${SAFARI_DEVELOPMENT_TEAM:-}" ]; then
         set -- "$@" "DEVELOPMENT_TEAM=$SAFARI_DEVELOPMENT_TEAM"
     fi
-else
-    set --
 fi
 
 xcodebuild -quiet \
     -project "$build_dir/StopEatMyMemory.xcodeproj" \
     -scheme StopEatMyMemory \
+    -configuration "$configuration" \
     -destination 'platform=macOS' \
     -derivedDataPath "$build_dir/build" "$@" build
 
-printf '\nApp gerado em %s\n' "$build_dir/build/Build/Products/Debug/StopEatMyMemory.app"
+printf '\nApp gerado em %s\n' "$build_dir/build/Build/Products/$configuration/StopEatMyMemory.app"
