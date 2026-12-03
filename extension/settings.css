@@ -38,6 +38,8 @@ body { margin: 0; }
 .workspace { width: min(100% - 64px, 1240px); margin-inline: auto; padding-bottom: 42px; }
 .topbar, .brand, .section-header, .check, .form-actions { display: flex; align-items: center; }
 .topbar { min-height: 71px; justify-content: space-between; border-bottom: 1px solid var(--line); gap: 16px; }
+.setup { display: flex; gap: 10px; align-items: center; justify-content: end; flex-wrap: wrap; }
+.setup button, .freeze-tab { font-size: 12px; }
 .brand { gap: 10px; font-size: 15px; font-weight: 730; }
 .brand img { display: block; }
 .connection { font-size: 12px; color: var(--muted); white-space: nowrap; }
@@ -68,7 +70,7 @@ progress { display: block; width: 100%; height: 6px; margin-top: 9px; accent-col
 .search label { display: block; margin-bottom: 4px; }
 .search input { max-width: 330px; }
 .table-wrap { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; text-align: left; min-width: 480px; }
+table { width: 100%; border-collapse: collapse; text-align: left; min-width: 560px; }
 th, td { padding: 12px 12px; border-top: 1px solid var(--line); }
 th { color: var(--muted); font-size: 12px; font-weight: 660; }
 th:first-child, td:first-child { padding-left: 20px; }
@@ -77,6 +79,8 @@ td { vertical-align: middle; }
 .tab-name { display: block; font-weight: 630; overflow-wrap: anywhere; }
 .tab-domain, .tab-time { display: block; color: var(--muted); font-size: 12px; }
 .tab-state, .rss { white-space: nowrap; }
+.tab-reason { display: block; color: var(--muted); font-size: 12px; white-space: normal; max-width: 18ch; }
+#tab-action-status:not(:empty) { display: block; padding: 10px 20px; }
 .rss { font-variant-numeric: tabular-nums; }
 .empty { padding: 20px; color: var(--muted); }
 .rules { display: grid; gap: 16px; }

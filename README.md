@@ -4,7 +4,7 @@ Extensão do Safari para macOS que suspende abas em segundo plano pelo PID do We
 
 ## Rodar no macOS
 
-Abra `StopEatMyMemory.app` e clique em **Ativar no login** uma vez. O macOS passa a abrir o app e o auxiliar quando você entra na sessão. Você pode fechar a janela enquanto usa a extensão. Pra desativar a abertura automática, use **Ajustes do Sistema → Geral → Itens de Início e Extensões**.
+Abra `StopEatMyMemory.app` e clique em **Ativar no login** uma vez. O auxiliar passa a iniciar em segundo plano, sem aparecer no Dock. Pra abrir a configuração do app pelo Safari, use **Configurações → Configurar auxiliar**. Pra desativar a abertura automática, use **Ajustes do Sistema → Geral → Itens de Início e Extensões**.
 
 Na janela do app, use **Abrir ajustes do Safari** pra ativar a extensão. No build ad hoc, ela só aparece enquanto **Permitir extensões não assinadas** estiver marcado em **Safari → Ajustes → Desenvolvimento**. O Safari redefine essa opção ao encerrar. Pra uso recorrente, gere um build com assinatura de desenvolvimento. Ative a extensão nos perfis em que quer usá-la e conceda acesso aos sites. [Como rodar extensões no Safari](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension)
 
@@ -12,7 +12,7 @@ O status **Auxiliar em execução** confirma que o app está ouvindo no loopback
 
 Use **Configurar PIDs** e aceite as permissões de Automação e Acessibilidade do macOS quando solicitadas. Se precisar reabrir o Safari pra mostrar os PIDs, o app pede confirmação. **Verificar configuração** mostra quantas abas têm PID visível. O app usa o menu interno do WebKit pra habilitar essa opção. [Menu de debug do WebKit](https://webkit.org/debugging-webkit/#debugging-webprocess)
 
-Clique no ícone do Safari pra ver a memória medida no painel compacto. Abra **Configurações** pra listar as abas e salvar regras por domínio. A regra padrão é suspender após 15 minutos em segundo plano. Use 0 pra desativar o critério de tempo.
+Clique no ícone do Safari pra ver a memória medida no painel compacto. Abra **Configurações** pra listar as abas, salvar regras por domínio e usar **Congelar aba** na linha de uma página elegível. O botão funciona abaixo de 2 GiB e informa quando o processo não pôde ser confirmado. Com a suspensão automática ligada, a regra padrão suspende abas elegíveis após 15 minutos em segundo plano, mesmo abaixo de 2 GiB. Use 0 pra desativar o critério de tempo.
 
 Acima de 2 GB, **Congelar maior aba** suspende a aba com maior memória medida se o app confirmar o processo. Se ela estiver selecionada, o Safari muda para outra aba da janela, ou abre uma aba vazia quando necessário. A aba congelada fica aberta e recarrega ao ser selecionada novamente.
 

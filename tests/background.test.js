@@ -57,6 +57,8 @@ function safari({phase = "suspended", tab = {}, sendNativeMessage, tabList, init
         commit: (overrides) => registered.commit({tabId: 7, frameId: 0, url, ...overrides}),
         check: () => new Promise((resolve) => registered.message({type: "checkBridge"}, {}, resolve)),
         freeze: (id) => new Promise((resolve) => registered.message({type: "freezeLargest", id}, {}, resolve)),
+        freezeTab: (id, pid) => new Promise((resolve) => registered.message({type: "freezeTab", id, pid}, {}, resolve)),
+        dashboard: () => new Promise((resolve) => registered.message({type: "dashboard"}, {}, resolve)),
         alarm: () => registered.alarm({name: "suspend-inactive-tabs"}),
         tick: async () => {
             const [id, callback] = timers.entries().next().value;
@@ -108,6 +110,53 @@ test("o congelamento manual recusa se o maior uso mudou", async () => {
     }});
     assert.equal((await app.freeze(other.id)).ok, false);
     assert.deepEqual(app.calls, []);
+});
+
+test("congela só a aba escolhida na lista abaixo de 2 GB", async () => {
+    const biggest = backgroundTab(1, "big.test", {active: true});
+    const chosen = backgroundTab(2, "chosen.test");
+    const calls = [];
+    const app = safari({tabList: [biggest, chosen], initialStates: {}, preferences: {enabled: false},
+        sendNativeMessage: async (_, request) => {
+            if (request.action === "inventory") return {totalKiB: 610 * 1024, largestKiB: 500 * 1024, matches: {
+                [keyFor(biggest)]: {rssKiB: 500 * 1024, manualEligible: true, pid: 123},
+                [keyFor(chosen)]: {rssKiB: 110 * 1024, manualEligible: true, canSuspend: true, pid: 124},
+            }};
+            calls.push(request);
+            return {suspended: true};
+        }});
+    const dashboard = await app.dashboard();
+    assert.equal(dashboard.largest, null);
+    assert.equal(dashboard.tabs[1].freezePID, 124);
+    assert.equal((await app.freezeTab(chosen.id, 123)).ok, false);
+    assert.equal((await app.freezeTab(chosen.id, 124)).ok, true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, chosen.url);
+    assert.equal(calls[0].expectedPID, 124);
+    assert.equal(app.saved()[chosen.id].suspension.phase, "suspended");
+});
+
+test("suspende por tempo mesmo abaixo de 2 GB e mostra a recusa do auxiliar", async () => {
+    const old = backgroundTab(1, "old.test");
+    const recent = backgroundTab(2, "recent.test");
+    const calls = [];
+    const app = safari({tabList: [old, recent], initialStates: {
+        1: {backgroundSince: Date.now() - 16 * 60000},
+        2: {backgroundSince: Date.now() - 2 * 60000},
+    }, preferences: {enabled: true}, sendNativeMessage: async (_, request) => {
+        if (request.action === "inventory") return {totalKiB: 610 * 1024, matches: {
+            [keyFor(old)]: {rssKiB: 200 * 1024, pid: 123, canSuspend: true, manualEligible: true},
+            [keyFor(recent)]: {rssKiB: 410 * 1024, pid: 124, canSuspend: true, manualEligible: true},
+        }};
+        calls.push(request);
+        return {suspended: false, reason: "page-not-exclusive"};
+    }});
+    await app.alarm();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, old.url);
+    assert.equal(calls[0].expectedPID, 123);
+    assert.equal(calls[0].pressure, false);
+    assert.match((await app.dashboard()).tabs[0].automaticReason, /exclusiva/);
 });
 
 test("acima de 2 GB suspende só o necessário, pela aba elegível mais antiga", async () => {

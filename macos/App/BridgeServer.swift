@@ -7,7 +7,7 @@ final class BridgeServer {
     private var listener: NWListener?
     private var connections = Set<ObjectIdentifier>()
 
-    func start(state: @escaping (String?) -> Void) throws {
+    func start(openSetup: @escaping () -> Void, state: @escaping (String?) -> Void) throws {
         guard let key = BridgeProtocol.key(), !key.isEmpty else { throw CocoaError(.fileNoSuchFile) }
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: BridgeProtocol.port)!)
@@ -31,13 +31,13 @@ final class BridgeServer {
             }
             connection.start(queue: self.queue)
             self.queue.asyncAfter(deadline: .now() + 20) { connection.cancel() }
-            self.read(connection, key: key)
+            self.read(connection, key: key, openSetup: openSetup)
         }
         self.listener = listener
         listener.start(queue: queue)
     }
 
-    private func read(_ connection: NWConnection, key: String, buffered: Data = Data()) {
+    private func read(_ connection: NWConnection, key: String, openSetup: @escaping () -> Void, buffered: Data = Data()) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, complete, error in
             guard let self, error == nil else { connection.cancel(); return }
             let message = buffered + (data ?? Data())
@@ -53,6 +53,9 @@ final class BridgeServer {
                     switch request["action"] as? String {
                     case "check":
                         response = Suspension.check()
+                    case "openSetup":
+                        openSetup()
+                        response = ["ok": true]
                     case "inventory":
                         response = (try? Suspension.inventory(request))
                             ?? ["ok": false, "error": "O app não conseguiu medir as abas do Safari."]
@@ -68,7 +71,7 @@ final class BridgeServer {
             } else if complete {
                 connection.cancel()
             } else {
-                self.read(connection, key: key, buffered: message)
+                self.read(connection, key: key, openSetup: openSetup, buffered: message)
             }
         }
     }

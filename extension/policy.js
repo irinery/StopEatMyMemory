@@ -43,15 +43,17 @@ const settingsPolicy = (() => {
 
             const since = state?.backgroundSince ?? now;
             const rss = measured.get(tab.id);
+            if (rss?.canSuspend === false) return [];
             const elapsed = rule.minutes > 0 && now - since >= rule.minutes * 60000;
             const legacyLimit = settings.memoryMiB > 0 && (!rss || rss.rssKiB >= settings.memoryMiB * 1024);
             if (!elapsed && !legacyLimit && !rss?.canSuspend) return [];
             return [{
                 id: tab.id, url: tab.url, title: tab.title ?? "", since,
                 rssKiB: rss?.rssKiB ?? 0, canSuspend: rss?.canSuspend === true,
-                elapsed, legacyLimit, minimumMiB: elapsed ? 0 : settings.memoryMiB,
+                elapsed, legacyLimit,
             }];
         }).sort((a, b) => Number(b.elapsed || b.legacyLimit) - Number(a.elapsed || a.legacyLimit)
+            || Number(b.canSuspend) - Number(a.canSuspend)
             || a.since - b.since || b.rssKiB - a.rssKiB);
     }
 

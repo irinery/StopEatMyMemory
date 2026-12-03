@@ -15,7 +15,10 @@
         <img src="icon-48.png" alt="" width="36" height="36">
         <span>StopEatMyMemory</span>
       </div>
-      <span id="connection" class="connection" role="status">Verificando conexão</span>
+      <div class="setup">
+        <span id="connection" class="connection" role="status">Verificando conexão</span>
+        <button id="open-setup" type="button">Configurar auxiliar</button>
+      </div>
     </header>
 
     <div class="heading">
@@ -51,11 +54,12 @@
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th scope="col">Aba</th><th scope="col">Estado</th><th scope="col">Memória</th><th scope="col">Regra</th></tr></thead>
+            <thead><tr><th scope="col">Aba</th><th scope="col">Estado</th><th scope="col">Memória</th><th scope="col">Regra</th><th scope="col">Ação</th></tr></thead>
             <tbody id="tab-list"></tbody>
           </table>
           <p id="empty" class="empty" hidden></p>
         </div>
+        <output id="tab-action-status" role="status"></output>
       </section>
 
       <aside class="rules">
@@ -65,7 +69,7 @@
             <label class="check"><input id="enabled" type="checkbox"> Suspensão automática</label>
             <label for="minutes">Inatividade em segundo plano</label>
             <div class="with-unit"><input id="minutes" type="number" min="0" max="10080" value="15" required><span>min</span></div>
-            <p class="hint">0 desativa o tempo.</p>
+            <p class="hint">Abas elegíveis são suspensas depois desse tempo, mesmo abaixo de 2 GB. Use 0 para desativar a regra por tempo.</p>
             <button class="primary">Salvar regra padrão</button>
             <output id="defaults-status" role="status"></output>
           </form>

@@ -4,6 +4,7 @@ const domainSelect = field("domain");
 let settings = settingsPolicy.settingsFor();
 let snapshot = {tabs: [], totalKiB: null};
 let refreshing = false;
+let freezing = null;
 let writes = Promise.resolve();
 
 function element(tag, text, className) {
@@ -75,6 +76,11 @@ function renderTabs() {
         if (!tab.active && !tab.suspended && tab.backgroundSince) {
             const minutes = Math.max(0, Math.floor((Date.now() - tab.backgroundSince) / 60000));
             state.append(element("small", `${minutes} min`, "tab-time"));
+            const rule = settingsPolicy.ruleFor(settings, tab.domain);
+            if (settings.enabled && !rule.protected && rule.minutes > 0 && minutes >= rule.minutes) {
+                const reason = tab.freezeReason ?? tab.automaticReason;
+                if (reason) state.append(element("small", reason, "tab-reason"));
+            }
         }
         const rss = element("td", formatMemory(tab.rssKiB), "rss");
         const action = element("td");
@@ -89,13 +95,43 @@ function renderTabs() {
         } else {
             action.textContent = "—";
         }
-        row.append(name, state, rss, action);
+        const freezeCell = element("td");
+        if (tab.domain && !tab.suspended) {
+            const freeze = element("button", freezing === tab.id ? "Congelando…" : "Congelar aba", "freeze-tab");
+            freeze.type = "button";
+            freeze.disabled = freezing !== null || !Number.isInteger(tab.freezePID);
+            freeze.title = tab.freezeReason ?? "";
+            freeze.setAttribute("aria-label", `Congelar aba ${tab.title || tab.domain}`);
+            freeze.addEventListener("click", () => freezeTab(tab));
+            freezeCell.append(freeze);
+        }
+        row.append(name, state, rss, action, freezeCell);
         return row;
     });
     field("tab-list").replaceChildren(...rows);
     field("empty").hidden = rows.length > 0;
     field("empty").textContent = !api ? "Abra esta página pelo botão da extensão no Safari." :
         text ? "Nenhuma aba corresponde à busca." : "Nenhuma aba disponível.";
+}
+
+async function freezeTab(tab) {
+    if (freezing !== null) return;
+    freezing = tab.id;
+    report("tab-action-status", "");
+    renderTabs();
+    try {
+        const result = await api.runtime.sendMessage({type: "freezeTab", id: tab.id, pid: tab.freezePID});
+        if (!result?.ok) throw new Error(result?.error ?? "O Safari não respondeu.");
+        snapshot = {...snapshot, tabs: snapshot.tabs.map((item) => item.id === tab.id
+            ? {...item, suspended: true, rssKiB: undefined} : item)};
+        report("tab-action-status", "Aba congelada.");
+    } catch (error) {
+        report("tab-action-status", error.message, true);
+    } finally {
+        freezing = null;
+        renderTabs();
+        await refresh();
+    }
 }
 
 function renderSummary() {
@@ -189,6 +225,14 @@ field("reset").addEventListener("click", () => {
 domainSelect.addEventListener("change", domainRules);
 field("search").addEventListener("input", renderTabs);
 field("refresh").addEventListener("click", refresh);
+field("open-setup").addEventListener("click", async () => {
+    try {
+        const result = await api.runtime.sendMessage({type: "openSetup"});
+        if (!result?.ok) throw new Error(result?.error ?? "O auxiliar não respondeu.");
+    } catch (error) {
+        report("tab-action-status", error.message, true);
+    }
+});
 
 async function start() {
     if (api) {

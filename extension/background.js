@@ -72,6 +72,27 @@ function largestTab(tabs, metrics) {
     }) ?? null;
 }
 
+function freezeUnavailable(tab, state, measurement) {
+    if (state?.suspension) return "A suspensão já está em andamento ou concluída.";
+    if (!pageURL(tab.url)) return "Disponível para páginas web.";
+    if (tab.audible) return "A aba está reproduzindo áudio.";
+    if (tab.status === "unloaded") return "O Safari já descarregou a aba.";
+    if (tab.status !== "complete") return "A aba ainda está carregando.";
+    if (!measurement) return "Sem processo WebContent identificado.";
+    if (!measurement.manualEligible) return "O Safari não confirmou um processo único pra esta aba.";
+    return null;
+}
+
+function refusalMessage(reason) {
+    switch (reason) {
+        case "tab-not-confirmed": return "A aba ou o processo mudou.";
+        case "not-webcontent": return "O processo WebContent terminou ou mudou.";
+        case "page-not-exclusive": return "O WebKit não confirmou uma página exclusiva.";
+        case "check-failed": return "O auxiliar não conseguiu verificar o processo.";
+        default: return "O auxiliar não conseguiu suspender a aba.";
+    }
+}
+
 async function dashboard() {
     await ready;
     const [{settings}, tabs] = await Promise.all([
@@ -94,11 +115,15 @@ async function dashboard() {
         error,
         tabs: tabs.map((tab) => {
             const state = tabsById.get(tab.id);
+            const measurement = metrics?.measurements.get(tab.id);
+            const freezeReason = freezeUnavailable(tab, state, measurement);
             return {
                 id: tab.id, title: tab.title,
                 domain: settingsPolicy.domainFor(tab.url) ?? settingsPolicy.domainFor(state?.suspension?.url),
                 active: tab.active, audible: tab.audible, suspended: state?.suspension?.phase === "suspended",
-                backgroundSince: state?.backgroundSince, rssKiB: metrics?.measurements.get(tab.id)?.rssKiB,
+                backgroundSince: state?.backgroundSince, rssKiB: measurement?.rssKiB,
+                freezeReason, freezePID: freezeReason ? undefined : measurement.pid,
+                automaticReason: state?.automaticRefusal?.url === tab.url ? state.automaticRefusal.message : undefined,
             };
         }),
     };
@@ -190,7 +215,7 @@ async function requestSuspension(tab, options) {
     }
 }
 
-async function freezeLargest(expectedId) {
+async function freezeTab(expectedId, {largest = false, expectedPID} = {}) {
     await ready;
     if (scanning || freezing) throw new Error("Verificação em andamento. Tente novamente.");
     freezing = true;
@@ -200,11 +225,18 @@ async function freezeLargest(expectedId) {
     try {
         const tabs = await browser.tabs.query({});
         const metrics = await inventory(tabs);
-        target = largestTab(tabs, metrics);
-        if (!target || target.id !== expectedId) throw new Error("A aba com maior uso mudou. Atualize o painel.");
+        target = largest ? largestTab(tabs, metrics) : tabs.find((tab) => tab.id === expectedId);
+        if (!target || target.id !== expectedId) throw new Error(largest
+            ? "A aba com maior uso mudou. Atualize o painel." : "A aba mudou. Atualize o painel.");
         const current = await browser.tabs.get(target.id).catch(() => null);
         if (!current || current.url !== target.url || stateFor(target.id).suspension) {
             throw new Error("A aba mudou. Atualize o painel.");
+        }
+        const measurement = metrics.measurements.get(target.id);
+        const unavailable = freezeUnavailable(current, stateFor(target.id), measurement);
+        if (unavailable) throw new Error(unavailable);
+        if (expectedPID !== undefined && expectedPID !== measurement.pid) {
+            throw new Error("O processo da aba mudou. Atualize o painel.");
         }
         if (current.active) {
             const peers = await browser.tabs.query({windowId: target.windowId});
@@ -214,14 +246,15 @@ async function freezeLargest(expectedId) {
                 : await browser.tabs.create({windowId: target.windowId, active: true, url: "about:blank"});
         }
         const background = await browser.tabs.get(target.id).catch(() => null);
-        if (!background || background.active || background.url !== target.url) {
+        if (!background || background.active || background.url !== target.url || background.audible ||
+            background.status !== "complete") {
             throw new Error("A aba não ficou em segundo plano.");
         }
         const result = await requestSuspension(background, {
-            minimumMiB: 0, expectedPID: metrics.measurements.get(target.id).pid,
+            minimumMiB: 0, expectedPID: measurement.pid,
         });
         suspended = result.suspended;
-        if (!suspended) throw new Error("Não foi possível confirmar um processo exclusivo pra essa aba.");
+        if (!suspended) throw new Error(refusalMessage(result.reason));
         return {ok: true};
     } finally {
         try {
@@ -257,6 +290,7 @@ async function scan() {
             }
             if (tab.active) {
                 delete state.backgroundSince;
+                delete state.automaticRefusal;
                 if (state.suspension) scheduleResume(tab.id);
                 continue;
             }
@@ -294,12 +328,19 @@ async function scan() {
             try {
                 const result = await requestSuspension(tab, {
                     minimumMiB: elapsed || pressure ? 0 : currentPolicy.memoryMiB, pressure,
+                    expectedPID: memory?.pid,
                 });
-                if (result.suspended) total = Math.max(0, total - (result.releasedKiB ?? candidate.rssKiB));
+                if (result.suspended) {
+                    delete state.automaticRefusal;
+                    total = Math.max(0, total - (result.releasedKiB ?? candidate.rssKiB));
+                } else if (result.reason !== "budget-recovered") {
+                    state.automaticRefusal = {url: tab.url, message: refusalMessage(result.reason)};
+                }
             } catch (error) {
                 console.warn(error.message);
             }
         }
+        await save();
     } finally {
         scanning = false;
     }
@@ -346,7 +387,10 @@ browser.runtime.onMessage.addListener((message, sender, reply) => {
         sender.url === browser.runtime.getURL(page))) return false;
     const task = message.type === "dashboard" ? dashboard() :
         message.type === "checkBridge" ? bridge("check") :
-        message.type === "freezeLargest" && Number.isInteger(message.id) ? freezeLargest(message.id) : null;
+        message.type === "openSetup" ? bridge("openSetup") :
+        message.type === "freezeLargest" && Number.isInteger(message.id) ? freezeTab(message.id, {largest: true}) :
+        message.type === "freezeTab" && Number.isInteger(message.id) && Number.isInteger(message.pid)
+            ? freezeTab(message.id, {expectedPID: message.pid}) : null;
     if (!task) return false;
     task.then(reply, (error) => reply({ok: false, error: error.message}));
     return true;

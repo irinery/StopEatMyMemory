@@ -1,27 +1,47 @@
 import AppKit
+import CoreServices
 import SafariServices
 import ServiceManagement
 import SwiftUI
 
 @main
-struct StopEatMyMemoryApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var app
-
-    var body: some Scene {
-        Window("StopEatMyMemory", id: "main") {
-            SetupView(model: app.model)
-        }
-        .defaultSize(width: 520, height: 445)
-        .windowResizability(.contentSize)
-    }
-}
-
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let model = SetupModel()
+    private let model = SetupModel()
+    private var setupWindow: NSWindowController?
+
+    static func main() {
+        let application = NSApplication.shared
+        let delegate = AppDelegate()
+        application.delegate = delegate
+        withExtendedLifetime(delegate) { application.run() }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        model.start()
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let atLogin = event?.eventID == kAEOpenApplication &&
+            event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+        model.start { [weak self] in self?.showSetup() }
+        if !atLogin, model.loginStatus != .enabled { showSetup() }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        showSetup()
+        return false
+    }
+
+    private func showSetup() {
+        if setupWindow == nil {
+            let window = NSWindow(contentViewController: NSHostingController(rootView: SetupView(model: model)))
+            window.title = "StopEatMyMemory"
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.center()
+            setupWindow = NSWindowController(window: window)
+        }
+        model.checkExtension()
+        model.refreshLoginStatus()
+        setupWindow?.showWindow(nil)
+        NSApp.activate()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -41,9 +61,11 @@ final class SetupModel: ObservableObject {
     @Published var busy = false
     private let server = BridgeServer()
 
-    func start() {
+    func start(openSetup: @escaping @MainActor () -> Void) {
         do {
-            try server.start { [weak self] error in
+            try server.start(openSetup: {
+                Task { @MainActor in openSetup() }
+            }) { [weak self] error in
                 Task { @MainActor in
                     self?.bridge = error.map { "Auxiliar indisponível. \($0)" } ?? "Auxiliar em execução."
                 }
@@ -150,7 +172,6 @@ final class SetupModel: ObservableObject {
 struct SetupView: View {
     @ObservedObject var model: SetupModel
     @State private var confirmRestart = false
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
@@ -200,11 +221,9 @@ struct SetupView: View {
         .padding(25)
         .frame(width: 520)
         .disabled(model.busy)
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                model.checkExtension()
-                model.refreshLoginStatus()
-            }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.checkExtension()
+            model.refreshLoginStatus()
         }
         .alert("Reabrir o Safari para configurar os PIDs?", isPresented: $confirmRestart) {
             Button("Reabrir Safari") { Task { _ = await model.configure(restart: true) } }
