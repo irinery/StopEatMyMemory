@@ -4,6 +4,7 @@ import Network
 final class BridgeServer {
     private let queue = DispatchQueue(label: "com.irinery.StopEatMyMemory.bridge")
     private let checks = DispatchQueue(label: "com.irinery.StopEatMyMemory.checks")
+    private let webKit = WebKitProcessMonitor()
     private var listener: NWListener?
     private var connections = Set<ObjectIdentifier>()
 
@@ -33,9 +34,12 @@ final class BridgeServer {
             self.queue.asyncAfter(deadline: .now() + 20) { connection.cancel() }
             self.read(connection, key: key, openSetup: openSetup)
         }
+        webKit.start()
         self.listener = listener
         listener.start(queue: queue)
     }
+
+    func stop() { webKit.stop() }
 
     private func read(_ connection: NWConnection, key: String, openSetup: @escaping () -> Void, buffered: Data = Data()) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, complete, error in
@@ -60,7 +64,7 @@ final class BridgeServer {
                         response = (try? Suspension.inventory(request))
                             ?? ["ok": false, "error": "O app não conseguiu medir as abas do Safari."]
                     case "suspend":
-                        response = (try? Suspension.suspend(request))
+                        response = (try? Suspension.suspend(request, exclusive: self.webKit.isExclusive))
                             ?? ["suspended": false, "reason": "check-failed"]
                     default:
                         response = ["ok": false, "error": "Pedido inválido."]

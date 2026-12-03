@@ -17,24 +17,7 @@ struct SuspensionChecks {
         let process = Suspension.processInfo("  501   7536 Wed Dec  2 14:47:46 2026     \(path)")
         precondition(process?.uid == 501 && process?.rss == 7536 && process?.path == path)
 
-        let added = "WebProcessProxy::addExistingWebPage:"
-        let one = "(pageCount=1, remotePageCount=0, provisionalPageCount=0, suspendedPageCount=0)"
-        let two = "(pageCount=2, remotePageCount=0, provisionalPageCount=0, suspendedPageCount=0)"
-        precondition(Suspension.exclusiveEvidence("\(added)\n\(one)"))
-        precondition(!Suspension.exclusiveEvidence("\(added)\n\(one)\n\(two)"))
-        precondition(!Suspension.exclusiveEvidence("\(added)\n\(added)\n\(one)"))
-        precondition(!Suspension.exclusiveEvidence(one))
-
-        let prelaunch = "2026-12-02 14:47:46.262 Df Safari[20756:c9dbec] 0x11b7ba900 - [PID=0] \(added)"
-        let launch = "2026-12-02 14:47:46.291 Df Safari[20756:c9dbec] 0x11b7ba900 - [PID=123] WebProcessProxy::didFinishLaunching:"
-        let count = "2026-12-02 14:47:46.350 Df Safari[20756:c9dbec] 0x11b7ba900 - [PID=123] WebProcessProxy::canTerminateAuxiliaryProcess: \(one)"
-        let trace = [prelaunch, launch, count]
-        precondition(Suspension.exclusiveEvidence(trace.joined(separator: "\n"), pid: 123))
-        precondition(!Suspension.exclusiveEvidence([prelaunch, prelaunch, launch, count].joined(separator: "\n"), pid: 123))
-        let differentProxy = prelaunch.replacingOccurrences(of: "0x11b7ba900", with: "0x22b7ba900")
-        precondition(!Suspension.exclusiveEvidence([differentProxy, launch, count].joined(separator: "\n"), pid: 123))
-        let earlier = prelaunch.replacingOccurrences(of: "14:47:46.262", with: "14:47:44.262")
-        precondition(!Suspension.exclusiveEvidence([earlier, launch, count].joined(separator: "\n"), pid: 123))
+        checkLiveEvidence()
         let key = Suspension.tabKey(url: url, name: "Example")
         let inventory = Suspension.inventory(["keys": [key]], tabs: [safe, shared], memory: [123: 1024])
         let matches = inventory["matches"] as! [String: [String: Any]]
@@ -49,5 +32,50 @@ struct SuspensionChecks {
         precondition(measuredByURL?["manualEligible"] as? Bool == true)
         precondition(measuredByURL?["canSuspend"] as? Bool == false)
         print("Validação nativa de título, seleção, PID compartilhado e logs passou.")
+    }
+
+    static func checkLiveEvidence() {
+        let onePage = "(pageCount=1, remotePageCount=0, provisionalPageCount=0, suspendedPageCount=0"
+        let proxy = "0x11b7ba900"
+        func event(_ time: String, _ pid: Int, _ action: String, address: String = proxy, safariPID: Int = 20756) -> Data {
+            try! JSONSerialization.data(withJSONObject: [
+                "eventType": "logEvent",
+                "processID": safariPID,
+                "processImagePath": "/System/Applications/Safari.app/Contents/MacOS/Safari",
+                "timestamp": "2026-12-02 14:47:" + time,
+                "eventMessage": "\(address) - [PID=\(pid)] WebProcessProxy::\(action)",
+            ])
+        }
+
+        let launch = event("46.291400-0300", 123, "didFinishLaunching:")
+        let early = event("46.262100-0300", 0, "addExistingWebPage: webPage=0x911")
+        let add = event("46.312800-0300", 123, "addExistingWebPage: webPage=0x911")
+        let count = event("46.350000-0300", 123, "canTerminateAuxiliaryProcess: returns false \(onePage), m_isInProcessCache=0)")
+        let lost = Data(#"{"eventType":"lossEvent"}"#.utf8)
+        let birth = ISO8601DateFormatter().date(from: "2026-12-02T17:47:46Z")!
+
+        for initialEvents in [[launch, add, count], [early, launch, count]] {
+            var evidence = WebKitProcessEvidence()
+            initialEvents.forEach { evidence.consume($0) }
+            precondition(evidence.isExclusive(123, started: birth))
+            precondition(!evidence.isExclusive(123, started: birth.addingTimeInterval(2)))
+            evidence.consume(lost)
+            evidence.consume(count)
+            precondition(!evidence.isExclusive(123, started: birth))
+        }
+
+        let extraPage = event("46.420100-0300", 123, "addExistingWebPage: webPage=0x912")
+        let remove = event("46.421000-0300", 123, "removeWebPage: webPage=0x911")
+        let frames = event("46.430000-0300", 123, "canTerminateAuxiliaryProcess: returns false \(onePage), frameProcessCount=2)")
+        let sharedCount = event("46.440000-0300", 123, "canTerminateAuxiliaryProcess: returns false (pageCount=2, remotePageCount=0, provisionalPageCount=0, suspendedPageCount=0)")
+        let wrongProxy = event("46.262100-0300", 0, "addExistingWebPage: webPage=0x911", address: "0x99")
+        let otherSafari = event("46.262100-0300", 0, "addExistingWebPage: webPage=0x911", safariPID: 42)
+        for invalid in [[add, count], [launch, count], [wrongProxy, launch, count], [otherSafari, launch, count],
+                        [early, early, launch, count], [launch, add, count, extraPage], [launch, add, count, remove],
+                        [launch, add, count, frames], [launch, add, sharedCount, count], [launch, add, count, launch]] {
+            var evidence = WebKitProcessEvidence()
+            invalid.forEach { evidence.consume($0) }
+            precondition(!evidence.isExclusive(123, started: birth))
+        }
     }
 }

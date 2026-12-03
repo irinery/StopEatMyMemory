@@ -36,7 +36,7 @@ Clique no ícone da extensão e abra **Configurações**. A página **Abas e mem
 
 ## Como funciona e quais são os limites
 
-O auxiliar associa abas a PIDs de WebContent e soma o RSS identificado uma vez por processo. O teto de 2 GiB vale pra essa soma. Acima dele, a extensão tenta suspender abas elegíveis mais antigas mesmo antes do prazo de inatividade. O resultado depende da cobertura de medição e da confirmação de processos exclusivos. Abas restauradas pelo Safari podem aparecer sem processo mensurável.
+O auxiliar associa abas a PIDs de WebContent e soma o RSS identificado uma vez por processo. O teto de 2 GiB vale pra essa soma. Acima dele, a extensão tenta suspender abas elegíveis mais antigas mesmo antes do prazo de inatividade. O resultado depende da cobertura de medição e da confirmação de processos exclusivos. Abas restauradas pelo Safari podem aparecer sem processo mensurável. O auxiliar acompanha os eventos do WebKit desde a sua abertura. Pra suspender uma aba, ele precisa ter observado o início do WebContent e confirmado que o processo atende apenas àquela página. Se a captura for interrompida, ele volta a confirmar os processos que o Safari abrir a partir daí.
 
 A suspensão encerra o WebContent da aba e mantém a aba no Safari. Ao selecionar a aba de novo, a página é recarregada. Rascunhos e outras informações que o site mantinha só em memória podem se perder. O estado do player depende do site.
 
@@ -57,7 +57,7 @@ Rode os testes a partir da raiz do repositório.
 node --test tests/background.test.js
 python3 -B -m unittest discover -s tests
 test_dir=$(mktemp -d)
-swiftc macos/App/Suspension.swift tests/SuspensionChecks.swift -o "$test_dir/check"
+swiftc macos/App/Suspension.swift macos/App/WebKitProcessMonitor.swift tests/SuspensionChecks.swift -o "$test_dir/check"
 "$test_dir/check"
 ```
 

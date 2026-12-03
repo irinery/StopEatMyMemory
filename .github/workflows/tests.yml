@@ -29,5 +29,5 @@ jobs:
       - name: Testes Swift
         run: |
           test_dir=$(mktemp -d)
-          swiftc macos/App/Suspension.swift tests/SuspensionChecks.swift -o "$test_dir/check"
+          swiftc macos/App/Suspension.swift macos/App/WebKitProcessMonitor.swift tests/SuspensionChecks.swift -o "$test_dir/check"
           "$test_dir/check"
