@@ -2,6 +2,10 @@
 
 Extensão do Safari para macOS que libera memória de abas em segundo plano. As abas continuam abertas e voltam a carregar quando são selecionadas. O auxiliar nativo roda em segundo plano, sem ícone no Dock.
 
+## Fonte oficial do projeto
+
+A branch [`main`](https://github.com/irinery/StopEatMyMemory/tree/main) é a referência atual para código, documentação e licença. Pull requests têm `main` como destino. Cada release usa uma tag `vMajor.Minor.Patch` em um commit de `main`, com o código e os arquivos de instalação daquela versão nos [Releases do GitHub](https://github.com/irinery/StopEatMyMemory/releases).
+
 ## Instalar a versão 0.1.0
 
 O primeiro release inclui um ZIP universal com assinatura ad hoc para Macs Apple Silicon e Intel. O mínimo configurado no build é macOS 14 Sonoma. O fluxo de suspensão foi validado no Safari 26.6.2 em Apple Silicon.
