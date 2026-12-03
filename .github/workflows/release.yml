@@ -1,0 +1,99 @@
+name: Release macOS
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    if: github.event_name != 'push' || !github.event.deleted
+    uses: ./.github/workflows/tests.yml
+
+  package:
+    name: Gerar pacote macOS
+    needs: tests
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Baixar código e histórico
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Conferir origem e versão
+        shell: sh
+        run: |
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            printf '%s\n' 'O release precisa apontar para um commit de main.' >&2
+            exit 1
+          fi
+          version=$(plutil -extract version raw extension/manifest.json)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if ! printf '%s\n' "$GITHUB_REF_NAME" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+              printf 'Tag inválida: %s\n' "$GITHUB_REF_NAME" >&2
+              exit 1
+            fi
+            if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+              printf 'A tag %s difere da versão %s do app.\n' "$GITHUB_REF_NAME" "$version" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Instalar XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: command -v xcodegen || brew install xcodegen
+
+      - name: Gerar ZIP universal e SHA-256
+        shell: sh
+        run: |
+          result=$(sh release/package.sh)
+          printf '%s\n' "$result"
+          zip=$(printf '%s\n' "$result" | sed -n 's/^ZIP: //p')
+          files="$RUNNER_TEMP/release-assets"
+          mkdir "$files"
+          cp "$zip" "$zip.sha256" "$files/"
+          (cd "$files" && shasum -a 256 -c "$(basename "$zip").sha256")
+
+      - name: Enviar os arquivos de release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/release-assets/
+          if-no-files-found: error
+
+  publish:
+    name: Publicar no GitHub Releases
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Baixar os arquivos verificados
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: release-assets
+
+      - name: Publicar ZIP e SHA-256
+        shell: sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: release-assets
+        run: |
+          zip="StopEatMyMemory-$GITHUB_REF_NAME-macOS-universal-ad-hoc.zip"
+          sha256sum -c "$zip.sha256"
+          gh release create "$GITHUB_REF_NAME" "$zip" "$zip.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --title "StopEatMyMemory $GITHUB_REF_NAME"

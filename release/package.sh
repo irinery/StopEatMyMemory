@@ -13,6 +13,25 @@ if [ "$version" != "$extension_version" ] || [ "$version" != "$manifest_version"
     exit 1
 fi
 
+/usr/bin/codesign --verify --deep --strict "$app"
+for binary in "$app/Contents/MacOS/StopEatMyMemory" "$extension/Contents/MacOS/StopEatMyMemory Extension"; do
+    case "$(lipo -archs "$binary")" in
+        'arm64 x86_64'|'x86_64 arm64') ;;
+        *) printf 'Binário sem as arquiteturas arm64 e x86_64: %s\n' "$binary" >&2; exit 1 ;;
+    esac
+    if ! /usr/bin/codesign -dv "$binary" 2>&1 | grep -qx 'Signature=adhoc'; then
+        printf 'Binário sem assinatura ad hoc: %s\n' "$binary" >&2
+        exit 1
+    fi
+done
+for bundle in "$app" "$extension"; do
+    key="$bundle/Contents/Resources/BridgeKey.txt"
+    if [ ! -f "$key" ] || [ -s "$key" ]; then
+        printf '%s\n' 'O pacote público precisa deixar a geração da chave para o instalador.' >&2
+        exit 1
+    fi
+done
+
 name="StopEatMyMemory-v$version-macOS-universal-ad-hoc"
 output=$(mktemp -d "$project_dir/.build/release.XXXXXXXX")
 stage="$output/$name"

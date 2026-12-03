@@ -61,7 +61,13 @@ swiftc macos/App/Suspension.swift tests/SuspensionChecks.swift -o "$test_dir/che
 "$test_dir/check"
 ```
 
-Pra preparar uma distribuição, mantenha a versão do manifesto e a do projeto macOS iguais e rode `sh release/package.sh`. O comando gera um ZIP de Release e seu checksum em `.build/`. O instalador provisiona a chave local ao preparar a cópia do pacote público. Os releases usam tags no formato `vMajor.Minor.Patch`.
+## Publicar um release
+
+Atualize a versão em `extension/manifest.json` e `macos/project.yml` no mesmo PR. Depois do merge, crie e envie uma tag `vMajor.Minor.Patch` no commit de `main` com essa versão.
+
+O workflow **Release macOS** roda as suítes JavaScript, Python e Swift. Se passarem, ele gera o ZIP universal ad hoc e o SHA-256 e publica os dois no GitHub Releases. A execução manual do workflow pela aba **Actions** gera os arquivos pra conferência local e deixa a publicação para o envio da tag.
+
+Pra empacotar no Mac, rode `sh release/package.sh`. O comando gera o ZIP e o checksum em `.build/`. O instalador gera uma chave exclusiva ao preparar a cópia local.
 
 ## Licença
 
