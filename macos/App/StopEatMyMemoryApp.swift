@@ -25,6 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !atLogin, model.loginStatus != .enabled { showSetup() }
     }
 
+    func applicationWillTerminate(_ notification: Notification) { model.stop() }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         showSetup()
         return false
@@ -75,6 +77,8 @@ final class SetupModel: ObservableObject {
         }
         checkExtension()
     }
+
+    func stop() { server.stop() }
 
     func checkExtension() {
         SFSafariExtensionManager.getStateOfSafariExtension(withIdentifier: Self.extensionID) { [weak self] state, _ in

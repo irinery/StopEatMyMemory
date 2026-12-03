@@ -99,67 +99,6 @@ enum Suspension {
                            path: fields[7].trimmingCharacters(in: .whitespaces))
     }
 
-    static func exclusiveEvidence(_ log: String) -> Bool {
-        guard log.components(separatedBy: "WebProcessProxy::addExistingWebPage:").count == 2 else { return false }
-        let regex = try! NSRegularExpression(
-            pattern: #"\(pageCount=(\d+), remotePageCount=(\d+), provisionalPageCount=(\d+), suspendedPageCount=(\d+)"#
-        )
-        guard let match = regex.matches(in: log, range: NSRange(log.startIndex..., in: log)).last else { return false }
-        return (1...4).compactMap { index in Range(match.range(at: index), in: log).map { String(log[$0]) } }
-            == ["1", "0", "0", "0"]
-    }
-
-    static func exclusiveEvidence(_ log: String, pid: Int32) -> Bool {
-        let lines = log.split(separator: "\n")
-        let pidMarker = "[PID=\(pid)]"
-        let processLines = lines.filter { $0.contains(pidMarker) }
-        let launches = processLines.filter { $0.contains("WebProcessProxy::didFinishLaunching:") }
-        let prefix = try! NSRegularExpression(pattern: #"^(.{23})\s+\S+\s+(Safari\[\d+:)[^\]]+\].* (0x[0-9a-fA-F]+) - \[PID="#)
-
-        // WebKit can attach the initial page before the OS assigns the child PID.
-        // Match that event to the same Safari process and proxy right before launch.
-        let clock = DateFormatter()
-        clock.locale = Locale(identifier: "en_US_POSIX")
-        clock.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
-        func identity(_ line: Substring) -> (time: Date, proxy: String)? {
-            let event = String(line)
-            let fields = event as NSString
-            guard let match = prefix.firstMatch(in: event, range: NSRange(location: 0, length: fields.length)),
-                  let time = clock.date(from: fields.substring(with: match.range(at: 1))) else { return nil }
-            let proxy = fields.substring(with: match.range(at: 2)) + fields.substring(with: match.range(at: 3))
-            return (time, proxy)
-        }
-        var evidence = processLines
-        if launches.count == 1, let launch = identity(launches[0]) {
-            evidence += lines.filter { line in
-                guard line.contains("[PID=0] WebProcessProxy::addExistingWebPage:"),
-                      let added = identity(line), added.proxy == launch.proxy else { return false }
-                let elapsed = launch.time.timeIntervalSince(added.time)
-                return elapsed >= 0 && elapsed <= 1
-            }
-        }
-        return exclusiveEvidence(evidence.joined(separator: "\n"))
-    }
-
-    static func exclusive(_ pid: Int32, since: Date) throws -> Bool {
-        let date = DateFormatter()
-        date.locale = Locale(identifier: "en_US_POSIX")
-        date.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        let source = #"process == "Safari" AND subsystem == "com.apple.WebKit" AND category == "Process""#
-        let predicate = source + #" AND eventMessage CONTAINS "[PID="# + String(pid)
-            + #"]" AND (eventMessage CONTAINS "pageCount=" OR eventMessage CONTAINS "addExistingWebPage:" OR eventMessage CONTAINS "didFinishLaunching:")"#
-        let start = date.string(from: since.addingTimeInterval(-1))
-        let options = ["show", "--start", start, "--style", "compact"]
-        let data = try command("/usr/bin/log", options + ["--predicate", predicate], timeout: 8)
-        let history = String(decoding: data, as: UTF8.self)
-        guard history.contains("WebProcessProxy::didFinishLaunching:") else { return exclusiveEvidence(history) }
-
-        let end = date.string(from: since.addingTimeInterval(2))
-        let prelaunch = source + #" AND eventMessage CONTAINS "[PID=0] WebProcessProxy::addExistingWebPage:""#
-        let early = try command("/usr/bin/log", options + ["--end", end, "--predicate", prelaunch], timeout: 5)
-        return exclusiveEvidence(history + "\n" + String(decoding: early, as: UTF8.self), pid: pid)
-    }
-
     static func check(timeout: Double = 3) -> [String: Any] {
         do {
             let count = try tabs(timeout: timeout).filter { title($0.title).pid != nil }.count
@@ -226,7 +165,7 @@ enum Suspension {
         return inventory(request, tabs: tabs, memory: memory)
     }
 
-    static func suspend(_ request: [String: Any]) throws -> [String: Any] {
+    static func suspend(_ request: [String: Any], exclusive: (Int32, Date) -> Bool) throws -> [String: Any] {
         func skip(_ reason: String) -> [String: Any] { ["suspended": false, "reason": reason] }
 
         guard let url = request["url"] as? String, let name = request["title"] as? String,
@@ -240,7 +179,7 @@ enum Suspension {
         guard let before = process(pid), before.uid == getuid(), before.path.range(of: webContent, options: .regularExpression) != nil
         else { return skip("not-webcontent") }
         guard before.rss >= minimum * 1024 else { return skip("below-threshold") }
-        guard try exclusive(pid, since: before.started), target(in: try tabs(), url: url, name: name) == pid
+        guard target(in: try tabs(), url: url, name: name) == pid
         else { return skip("page-not-exclusive") }
 
         guard let current = process(pid), current.started == before.started, current.uid == before.uid,
@@ -249,6 +188,7 @@ enum Suspension {
             let memory = try residentMemory(for: Set(snapshot.compactMap { title($0.title).pid }))
             guard memory.values.reduce(0, +) > limitKiB else { return skip("budget-recovered") }
         }
+        guard exclusive(pid, before.started) else { return skip("page-not-exclusive") }
         guard Darwin.kill(pid, SIGKILL) == 0 else { return skip("signal-failed") }
         return ["suspended": true, "releasedKiB": current.rss]
     }
