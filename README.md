@@ -6,21 +6,21 @@ Extensão do Safari para macOS que libera memória de abas em segundo plano. As 
 
 A branch [`main`](https://github.com/irinery/StopEatMyMemory/tree/main) é a referência atual para código, documentação e licença. Pull requests têm `main` como destino. Cada release usa uma tag `vMajor.Minor.Patch` em um commit de `main`, com o código e os arquivos de instalação daquela versão nos [Releases do GitHub](https://github.com/irinery/StopEatMyMemory/releases).
 
-## Instalar a versão 0.1.0
+## Instalar
 
-O primeiro release inclui um ZIP universal com assinatura ad hoc para Macs Apple Silicon e Intel. O mínimo configurado no build é macOS 14 Sonoma. O fluxo de suspensão foi validado no Safari 26.6.2 em Apple Silicon.
+O ZIP universal usa assinatura ad hoc e inclui binários pra Macs Apple Silicon e Intel. O mínimo configurado no build é macOS 14 Sonoma. O fluxo de suspensão foi validado no Safari 26.6.2 em Apple Silicon.
 
-1. Baixe `StopEatMyMemory-v0.1.0-macOS-universal-ad-hoc.zip` nos [Releases do GitHub](https://github.com/irinery/StopEatMyMemory/releases/tag/v0.1.0). O arquivo `.sha256` acompanha o ZIP.
+1. Baixe o ZIP `StopEatMyMemory-vX.Y.Z-macOS-universal-ad-hoc.zip` no [release mais recente](https://github.com/irinery/StopEatMyMemory/releases/latest). O arquivo `.sha256` acompanha o ZIP.
 2. Extraia o ZIP, abra o Terminal na pasta extraída e rode `sh Instalar.sh`. O script copia o app para `~/Applications`, gera uma chave exclusiva para essa instalação e assina o app e a extensão localmente.
 3. Abra o StopEatMyMemory pelo Finder em `~/Applications`. O build ad hoc é distribuído sem notarização. O macOS pode exigir aprovação na primeira abertura e Macs gerenciados podem bloquear esse tipo de instalação. [Como o macOS trata apps baixados](https://support.apple.com/pt-br/102445)
 4. No Safari, habilite **Ajustes → Avançado → Mostrar recursos para desenvolvedores da web**. Depois marque **Ajustes → Desenvolvimento → Permitir extensões não assinadas**. O Safari redefine essa opção ao encerrar. Marque novamente quando abrir o Safari. [Como rodar extensões no Safari](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension)
 5. Em **Safari → Ajustes → Extensões**, ative o StopEatMyMemory nos perfis que vai usar e conceda acesso aos sites que quer gerenciar. [Permissões de extensões](https://developer.apple.com/documentation/safariservices/managing-safari-web-extension-permissions)
 6. Na janela do auxiliar, clique em **Configurar PIDs**. Autorize Automação e, quando solicitado, Acessibilidade. A opção **Verificar configuração** informa quantas abas têm PID visível. Clique em **Ativar no login** se quiser que o auxiliar suba em segundo plano ao entrar no macOS. [Menu de debug do WebKit](https://webkit.org/debugging-webkit/#debugging-webprocess)
 
-Pra comparar o checksum, rode o comando abaixo na pasta que contém o ZIP e o arquivo de checksum.
+Pra comparar o checksum, rode o comando abaixo na pasta que contém os dois arquivos, usando o número da versão baixada:
 
 ```sh
-shasum -a 256 -c StopEatMyMemory-v0.1.0-macOS-universal-ad-hoc.zip.sha256
+shasum -a 256 -c StopEatMyMemory-vX.Y.Z-macOS-universal-ad-hoc.zip.sha256
 ```
 
 Pra atualizar uma instalação ad hoc, encerre o auxiliar, mova o app anterior para outra pasta e rode o instalador do novo ZIP. O instalador recusa sobrescrever um app existente.
@@ -61,7 +61,13 @@ swiftc macos/App/Suspension.swift tests/SuspensionChecks.swift -o "$test_dir/che
 "$test_dir/check"
 ```
 
-Pra preparar uma distribuição, mantenha a versão do manifesto e a do projeto macOS iguais e rode `sh release/package.sh`. O comando gera um ZIP de Release e seu checksum em `.build/`. O instalador provisiona a chave local ao preparar a cópia do pacote público. Os releases usam tags no formato `vMajor.Minor.Patch`.
+## Publicar um release
+
+Atualize a versão em `extension/manifest.json` e `macos/project.yml` no mesmo PR. Depois do merge, crie e envie uma tag `vMajor.Minor.Patch` no commit de `main` com essa versão.
+
+O workflow **Release macOS** roda as suítes JavaScript, Python e Swift. Se passarem, ele gera o ZIP universal ad hoc e o SHA-256 e publica os dois no GitHub Releases. A execução manual do workflow pela aba **Actions** gera os arquivos pra conferência local e deixa a publicação para o envio da tag.
+
+Pra empacotar no Mac, rode `sh release/package.sh`. O comando gera o ZIP e o checksum em `.build/`. O instalador gera uma chave exclusiva ao preparar a cópia local.
 
 ## Licença
 
