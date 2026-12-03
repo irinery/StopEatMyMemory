@@ -2,7 +2,14 @@ const applicationID = "com.irinery.StopEatMyMemory";
 const alarmName = "suspend-inactive-tabs";
 const tabsById = new Map();
 const timers = new Map();
-const ready = browser.storage.session.get("tabs").then(({tabs = {}}) => {
+let savedSnapshot;
+let pendingSave = Promise.resolve();
+let trackingError;
+const ready = browser.storage.session.get(["tabs", "tabState"]).then(({tabs = {}, tabState}) => {
+    if (typeof tabState === "string") {
+        tabs = JSON.parse(tabState);
+        savedSnapshot = tabState;
+    }
     for (const [id, state] of Object.entries(tabs)) tabsById.set(Number(id), state);
 });
 let scanning = false;
@@ -14,7 +21,26 @@ function stateFor(id) {
 }
 
 function save() {
-    return browser.storage.session.set({tabs: Object.fromEntries(tabsById)});
+    // Keep replacements ASCII so WebKit's byte and character counts agree.
+    const snapshot = JSON.stringify(Object.fromEntries(tabsById)).replace(/[^\x20-\x7e]/g, (character) =>
+        "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0"));
+    const write = pendingSave.then(async () => {
+        if (snapshot !== savedSnapshot) {
+            await browser.storage.session.set({tabState: snapshot});
+            savedSnapshot = snapshot;
+        }
+        trackingError = undefined;
+    });
+    pendingSave = write.catch((error) => {
+        trackingError = "O Safari recusou salvar o estado das abas.";
+        console.warn(error.message);
+    });
+    return write;
+}
+
+function saveTracking() {
+    save();
+    return pendingSave;
 }
 
 function pageURL(url) {
@@ -112,7 +138,7 @@ async function dashboard() {
         totalKiB: metrics?.totalKiB ?? null,
         measuredTabs: metrics?.measuredTabs ?? 0,
         webTabs: metrics?.webTabs ?? 0,
-        error,
+        error, trackingError,
         tabs: tabs.map((tab) => {
             const state = tabsById.get(tab.id);
             const measurement = metrics?.measurements.get(tab.id);
@@ -192,7 +218,12 @@ async function requestSuspension(tab, options) {
     if (state.suspension) return {suspended: false};
     const suspension = {url: tab.url, phase: "requesting", requestedAt: Date.now()};
     state.suspension = suspension;
-    await save();
+    try {
+        await save();
+    } catch {
+        if (state.suspension === suspension) forgetSuspension(state);
+        throw new Error("O Safari recusou salvar os dados de reativação desta aba.");
+    }
     try {
         const result = await bridge("suspend", {url: tab.url, title: tab.title ?? "", ...options});
         if (state.suspension === suspension) {
@@ -209,7 +240,7 @@ async function requestSuspension(tab, options) {
         }
         throw error;
     } finally {
-        await save();
+        await saveTracking();
         const current = await browser.tabs.get(tab.id).catch(() => null);
         if (current?.active && state.suspension) scheduleResume(tab.id);
     }
@@ -296,7 +327,7 @@ async function scan() {
             }
             state.backgroundSince ??= now;
         }
-        await save();
+        await saveTracking();
         const policy = settingsPolicy.settingsFor(settings);
         if (!policy.enabled) return;
 
@@ -340,7 +371,7 @@ async function scan() {
                 console.warn(error.message);
             }
         }
-        await save();
+        await saveTracking();
     } finally {
         scanning = false;
     }
@@ -355,8 +386,8 @@ browser.tabs.onActivated.addListener(async ({tabId, windowId}) => {
         if (tab.id === tabId) delete state.backgroundSince;
         else state.backgroundSince ??= now;
     }
-    await save();
     scheduleResume(tabId);
+    await saveTracking();
 });
 
 browser.tabs.onRemoved.addListener(async (tabId) => {
@@ -364,7 +395,7 @@ browser.tabs.onRemoved.addListener(async (tabId) => {
     clearTimeout(timers.get(tabId));
     timers.delete(tabId);
     tabsById.delete(tabId);
-    await save();
+    await saveTracking();
 });
 
 browser.webNavigation.onCommitted.addListener(async ({tabId, frameId, url}) => {
@@ -378,7 +409,7 @@ browser.webNavigation.onCommitted.addListener(async ({tabId, frameId, url}) => {
     if (pageURL(url) !== pageURL(suspension.url)) forgetSuspension(state);
     else if (tab?.active && suspension.phase === "requesting") suspension.committed = true;
     else if (tab?.active) forgetSuspension(state);
-    await save();
+    await saveTracking();
 });
 
 browser.runtime.onMessage.addListener((message, sender, reply) => {

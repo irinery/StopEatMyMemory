@@ -7,7 +7,7 @@ const vm = require("node:vm");
 const source = ["extension/policy.js", "extension/background.js"].map((path) => readFileSync(path, "utf8")).join("\n");
 const url = "https://www.youtube.com/watch?v=example&t=30";
 
-function safari({phase = "suspended", tab = {}, sendNativeMessage, tabList, initialStates, preferences} = {}) {
+function safari({phase = "suspended", tab = {}, sendNativeMessage, tabList, initialStates, preferences, beforeSave} = {}) {
     const registered = {};
     const on = (event) => ({addListener: (listener) => { registered[event] = listener; }});
     const state = {suspension: {url, phase, requestedAt: Date.now()}};
@@ -21,7 +21,10 @@ function safari({phase = "suspended", tab = {}, sendNativeMessage, tabList, init
         storage: {
             session: {
                 get: async () => ({tabs: initialStates ?? {7: state}}),
-                set: async ({tabs}) => { saved = structuredClone(tabs); },
+                set: async (data) => {
+                    await beforeSave?.(data);
+                    saved = structuredClone(data.tabs ?? JSON.parse(data.tabState));
+                },
             },
             local: {get: async () => ({settings: preferences ?? {enabled: true, minutes: 1}})},
         },
@@ -203,6 +206,51 @@ test("usa 15 minutos por padrão e respeita o tempo salvo no domínio", async ()
     assert.equal(calls.length, 1);
     assert.equal(calls[0].url, custom.url);
     assert.equal(calls[0].pressure, false);
+});
+
+test("a varredura migra o estado anterior quando o Safari rejeita sobrescrever a chave antiga", async () => {
+    const old = backgroundTab(1, "old.test", {url: "https://old.test/🔒"});
+    const calls = [];
+    const app = safari({tabList: [old], initialStates: {
+        1: {backgroundSince: Date.now() - 16 * 60000},
+        2: {suspension: {url: "https://closed.test/🔒", phase: "suspended"}},
+    }, preferences: {enabled: true}, beforeSave: (data) => {
+        if (Object.hasOwn(data, "tabs")) throw new Error("Exceeded storage quota.");
+        assert.match(data.tabState, /^[\x20-\x7e]+$/);
+    }, sendNativeMessage: async (_, request) => {
+        if (request.action === "inventory") return {totalKiB: 200 * 1024, matches: {}};
+        calls.push(request);
+        return {suspended: true};
+    }});
+    await app.alarm();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, old.url);
+    assert.equal(app.saved()[old.id].suspension.phase, "suspended");
+    assert.equal(app.saved()[old.id].suspension.url, old.url);
+});
+
+test("uma recusa ao salvar a reativação evita o sinal e permite tentar no próximo alarme", async () => {
+    const old = backgroundTab(1, "old.test");
+    const calls = [];
+    let reject = true;
+    const app = safari({tabList: [old], initialStates: {
+        1: {backgroundSince: Date.now() - 16 * 60000},
+    }, preferences: {enabled: true}, beforeSave: ({tabState}) => {
+        if (reject && JSON.parse(tabState)[old.id]?.suspension?.phase === "requesting") {
+            throw new Error("Exceeded storage quota.");
+        }
+    }, sendNativeMessage: async (_, request) => {
+        if (request.action === "inventory") return {totalKiB: 200 * 1024, matches: {}};
+        calls.push(request);
+        return {suspended: true};
+    }});
+    await app.alarm();
+    assert.deepEqual(calls, []);
+    assert.equal(app.saved()[old.id].suspension, undefined);
+    reject = false;
+    await app.alarm();
+    assert.equal(calls.length, 1);
+    assert.equal(app.saved()[old.id].suspension.phase, "suspended");
 });
 
 test("usa a recarga nativa e evita duplicar o carregamento", async () => {

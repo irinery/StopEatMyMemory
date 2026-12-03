@@ -150,7 +150,7 @@ function renderSummary() {
     const coverage = snapshot.error ?? (!api ? "A medição fica disponível no Safari." :
         snapshot.totalKiB == null ? "Aguardando leitura do app." :
         `${snapshot.measuredTabs} de ${snapshot.webTabs} abas web medidas${pressure ? ". Acima do limite." : "."}`);
-    field("coverage").textContent = coverage;
+    field("coverage").textContent = [coverage, snapshot.trackingError].filter(Boolean).join(" ");
 }
 
 function applyDefaults() {
