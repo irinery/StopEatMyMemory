@@ -8,7 +8,7 @@ const source = ["extension/policy.js", "extension/background.js"].map((path) => 
 const url = "https://www.youtube.com/watch?v=example&t=30";
 
 function safari({phase = "suspended", tab = {}, sendNativeMessage, tabList, initialStates, preferences, beforeSave,
-    localState = {}, executeScript, beforeLocalSave} = {}) {
+    localState = {}, executeScript, beforeLocalSave, loopbackPermission = true} = {}) {
     const registered = {};
     const on = (event) => ({addListener: (listener) => { registered[event] = listener; }});
     const state = {suspension: {url, phase, requestedAt: Date.now()}};
@@ -55,6 +55,7 @@ function safari({phase = "suspended", tab = {}, sendNativeMessage, tabList, init
         action: {onClicked: on("action")},
         runtime: {onMessage: on("message"), sendNativeMessage},
         scripting: executeScript && {executeScript},
+        permissions: {contains: async () => loopbackPermission},
         alarms: {onAlarm: on("alarm"), get: async () => ({})},
     };
     const context = vm.createContext({
@@ -110,14 +111,15 @@ test("suspende pelo ID entre duas abas com a mesma URL e restaura após reinicia
         assert.fail("A suspensão pelo ID dispensa o sinal nativo.");
     };
     const app = safari({tabList: [chosen, peer], initialStates: {}, localState, sendNativeMessage,
-        executeScript: async ({target, args: [expected, destination], func}) => {
+        executeScript: async ({target, args, func}) => {
             assert.equal(target.tabId, chosen.id);
-            assert.equal(expected, originalURL);
+            assert.equal(args[0], originalURL);
+            assert.equal(args[2], true);
             const context = {
                 document: {visibilityState: "hidden"},
                 location: {href: chosen.url, replace: (destination) => { chosen.url = destination; }},
             };
-            const result = vm.runInNewContext(`(${func})(${JSON.stringify(expected)}, ${JSON.stringify(destination)})`, context);
+            const result = vm.runInNewContext(`(${func})(...${JSON.stringify(args)})`, context);
             return [{result}];
         }});
     assert.equal((await app.dashboard()).tabs[0].freezeURL, originalURL);
@@ -172,6 +174,40 @@ test("preserva a aba se o Safari recusar salvar a URL de recuperação", async (
     assert.match(result.error, /Limite de armazenamento/);
     assert.equal(app.saved()[chosen.id].suspension, undefined);
     assert.deepEqual(app.calls, []);
+});
+
+test("mantém a página original quando a extensão não pode acessar o endereço local", async () => {
+    const chosen = backgroundTab(1, "source-only.test");
+    const localState = {};
+    const app = safari({tabList: [chosen], initialStates: {}, localState, loopbackPermission: false,
+        sendNativeMessage: async (_, {action}) => action === "parking" ? {port: 39432} : {matches: {}},
+        executeScript: async () => assert.fail("Sem acesso à página local, a aba não deve navegar."),
+    });
+    const result = await app.freezeTab(chosen.id, undefined, chosen.url);
+    assert.match(result.error, /acesso da extensão a 127\.0\.0\.1/);
+    assert.deepEqual(localState, {});
+    assert.deepEqual(app.calls, []);
+});
+
+test("reativa substituindo a página local na mesma entrada do histórico", async () => {
+    const parkedURL = "http://127.0.0.1:39432/suspended#0a4b6f96-5c54-46a7-88a4-e899f9f5d7d1";
+    const key = "suspension:0a4b6f96-5c54-46a7-88a4-e899f9f5d7d1";
+    const localState = {[key]: {parkedURL, url}};
+    const replaced = [];
+    const app = safari({tab: {url: parkedURL}, initialStates: {}, localState,
+        executeScript: async ({target, args, func}) => {
+            assert.equal(target.tabId, 7);
+            const scope = {location: {href: parkedURL, replace: (address) => replaced.push(address)}};
+            const result = vm.runInNewContext(`(${func})(...${JSON.stringify(args)})`, scope);
+            return [{result}];
+        }});
+    await app.activate();
+    await app.tick();
+    assert.deepEqual(replaced, [url]);
+    assert.deepEqual(app.calls, []);
+    assert.ok(localState[key]);
+    await app.commit();
+    assert.deepEqual(localState, {});
 });
 
 test("move a aba selecionada com maior uso pro fundo antes do sinal", async () => {

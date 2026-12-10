@@ -97,10 +97,26 @@ async function forgetParking(state, suspension) {
     await browser.storage.local.remove(parkingKey(suspension.parkedURL));
 }
 
+async function replaceTabPage(tabId, expectedURL, destination, requireHidden) {
+    const [frame] = await browser.scripting.executeScript({
+        target: {tabId},
+        args: [expectedURL, destination, requireHidden],
+        func: (expected, destination, requireHidden) => {
+            if (location.href !== expected || (requireHidden && document.visibilityState !== "hidden")) return false;
+            location.replace(destination);
+            return true;
+        },
+    });
+    return frame?.result;
+}
+
 async function parkTab(tab, port, automaticRule) {
     const state = stateFor(tab.id);
     if (state.suspension) return {suspended: false};
     const host = new URL(tab.url).hostname === "127.0.0.1" ? "localhost" : "127.0.0.1";
+    const hasAccess = await browser.permissions?.contains({origins: [`http://${host}/*`]});
+    if (!hasAccess) throw new Error(`O Safari precisa permitir o acesso da extensão a ${host} pra reabrir a aba.`);
+    if (state.suspension) return {suspended: false};
     const parkedURL = `http://${host}:${port}/suspended#${crypto.randomUUID()}`;
     const suspension = {url: tab.url, title: tab.title, parkedURL, phase: "requesting", requestedAt: Date.now()};
     state.suspension = suspension;
@@ -122,16 +138,7 @@ async function parkTab(tab, port, automaticRule) {
             return {suspended: false, reason: "tab-not-confirmed"};
         }
         attempted = true;
-        const [frame] = await browser.scripting.executeScript({
-            target: {tabId: tab.id},
-            args: [tab.url, parkedURL],
-            func: (expected, destination) => {
-                if (location.href !== expected || document.visibilityState !== "hidden") return false;
-                location.replace(destination);
-                return true;
-            },
-        });
-        if (frame?.result === false) {
+        if (await replaceTabPage(tab.id, tab.url, parkedURL, true) === false) {
             attempted = false;
             return {suspended: false, reason: "tab-not-confirmed"};
         }
@@ -278,6 +285,10 @@ async function resume(tabId) {
     if (!suspension || suspension.phase === "requesting") return;
     if (suspension.parkedURL) {
         if (tab.url !== suspension.parkedURL) return;
+        if (browser.scripting?.executeScript) {
+            const replaced = await replaceTabPage(tabId, suspension.parkedURL, suspension.url, false).catch(() => undefined);
+            if (replaced !== undefined) return;
+        }
         const current = await browser.tabs.get(tabId).catch(() => null);
         if (!current?.active || current.url !== suspension.parkedURL || state.suspension !== suspension) return;
         await browser.tabs.update(tabId, {url: suspension.url});
