@@ -60,6 +60,99 @@ async function bridge(action, payload = {}) {
     return result;
 }
 
+async function parkingPort() {
+    if (!browser.scripting?.executeScript) return null;
+    const result = await bridge("parking").catch(() => null);
+    return Number.isInteger(result?.port) && result.port > 0 && result.port <= 65535 ? result.port : null;
+}
+
+function parkingKey(url) {
+    try {
+        const page = new URL(url);
+        if (page.protocol === "http:" && ["127.0.0.1", "localhost"].includes(page.hostname) &&
+            page.pathname === "/suspended" && !page.search && !page.username && !page.password &&
+            /^#[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(page.hash)) {
+            return "suspension:" + page.hash.slice(1);
+        }
+    } catch {
+        // A tab can have no visible URL during navigation.
+    }
+    return null;
+}
+
+async function recoverParking(tab) {
+    const key = parkingKey(tab?.url);
+    if (!key) return;
+    const state = stateFor(tab.id);
+    if (state.suspension) return;
+    const stored = (await browser.storage.local.get(key))[key];
+    if (!state.suspension && stored?.parkedURL === tab.url && pageURL(stored.url)) {
+        state.suspension = {...stored, phase: "suspended"};
+    }
+}
+
+async function forgetParking(state, suspension) {
+    if (state.suspension !== suspension) return;
+    forgetSuspension(state);
+    await browser.storage.local.remove(parkingKey(suspension.parkedURL));
+}
+
+async function parkTab(tab, port, automaticRule) {
+    const state = stateFor(tab.id);
+    if (state.suspension) return {suspended: false};
+    const host = new URL(tab.url).hostname === "127.0.0.1" ? "localhost" : "127.0.0.1";
+    const parkedURL = `http://${host}:${port}/suspended#${crypto.randomUUID()}`;
+    const suspension = {url: tab.url, title: tab.title, parkedURL, phase: "requesting", requestedAt: Date.now()};
+    state.suspension = suspension;
+    let attempted = false;
+    try {
+        await browser.storage.local.set({[parkingKey(parkedURL)]: suspension});
+        await save();
+        if (automaticRule) {
+            const {settings} = await browser.storage.local.get("settings");
+            const policy = settingsPolicy.settingsFor(settings);
+            const rule = settingsPolicy.ruleFor(policy, settingsPolicy.domainFor(tab.url));
+            if (!policy.enabled || rule.protected || rule.minutes === 0 ||
+                Date.now() - (state.backgroundSince ?? Date.now()) < rule.minutes * 60000) {
+                return {suspended: false, reason: "rule-changed"};
+            }
+        }
+        const current = await browser.tabs.get(tab.id);
+        if (current.active || current.audible || current.status !== "complete" || current.url !== tab.url) {
+            return {suspended: false, reason: "tab-not-confirmed"};
+        }
+        attempted = true;
+        const [frame] = await browser.scripting.executeScript({
+            target: {tabId: tab.id},
+            args: [tab.url, parkedURL],
+            func: (expected, destination) => {
+                if (location.href !== expected || document.visibilityState !== "hidden") return false;
+                location.replace(destination);
+                return true;
+            },
+        });
+        if (frame?.result === false) {
+            attempted = false;
+            return {suspended: false, reason: "tab-not-confirmed"};
+        }
+        for (let attempt = 0; attempt < 10; attempt++) {
+            if (state.suspension !== suspension) return {suspended: false, reason: "tab-not-confirmed"};
+            const observed = await browser.tabs.get(tab.id);
+            if (observed.url === parkedURL && observed.status === "complete") {
+                suspension.phase = "suspended";
+                if (observed.active) scheduleResume(tab.id);
+                return {suspended: true, parked: true};
+            }
+            if (observed.url && observed.url !== tab.url && observed.url !== parkedURL) break;
+            await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+        return {suspended: false, reason: "parking-pending"};
+    } finally {
+        if (!attempted) await forgetParking(state, suspension);
+        await saveTracking();
+    }
+}
+
 async function measurementKey(value) {
     const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
     return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -98,12 +191,14 @@ function largestTab(tabs, metrics) {
     }) ?? null;
 }
 
-function freezeUnavailable(tab, state, measurement) {
+function freezeUnavailable(tab, state, measurement, canPark) {
     if (state?.suspension) return "A suspensão já está em andamento ou concluída.";
+    if (parkingKey(tab.url)) return "Esta aba já está na página de suspensão.";
     if (!pageURL(tab.url)) return "Disponível para páginas web.";
     if (tab.audible) return "A aba está reproduzindo áudio.";
     if (tab.status === "unloaded") return "O Safari já descarregou a aba.";
     if (tab.status !== "complete") return "A aba ainda está carregando.";
+    if (canPark) return null;
     if (!measurement) return "Sem processo WebContent identificado.";
     if (!measurement.manualEligible) return "O Safari não confirmou um processo único pra esta aba.";
     return null;
@@ -114,6 +209,8 @@ function refusalMessage(reason) {
         case "tab-not-confirmed": return "A aba ou o processo mudou.";
         case "not-webcontent": return "O processo WebContent terminou ou mudou.";
         case "page-not-exclusive": return "O WebKit não confirmou uma página exclusiva.";
+        case "parking-pending": return "O Safari ainda não confirmou a página de suspensão.";
+        case "rule-changed": return "A regra de suspensão desta aba mudou.";
         case "check-failed": return "O auxiliar não conseguiu verificar o processo.";
         default: return "O auxiliar não conseguiu suspender a aba.";
     }
@@ -124,6 +221,8 @@ async function dashboard() {
     const [{settings}, tabs] = await Promise.all([
         browser.storage.local.get("settings"), browser.tabs.query({}),
     ]);
+    const available = parkingPort();
+    await Promise.all(tabs.map(recoverParking));
     let metrics;
     let error;
     try {
@@ -131,6 +230,7 @@ async function dashboard() {
     } catch (failure) {
         error = failure.message;
     }
+    const canPark = await available;
     const largest = largestTab(tabs, metrics);
     return {
         settings: settingsPolicy.settingsFor(settings),
@@ -142,13 +242,14 @@ async function dashboard() {
         tabs: tabs.map((tab) => {
             const state = tabsById.get(tab.id);
             const measurement = metrics?.measurements.get(tab.id);
-            const freezeReason = freezeUnavailable(tab, state, measurement);
+            const freezeReason = freezeUnavailable(tab, state, measurement, canPark);
             return {
-                id: tab.id, title: tab.title,
-                domain: settingsPolicy.domainFor(tab.url) ?? settingsPolicy.domainFor(state?.suspension?.url),
+                id: tab.id, title: state?.suspension?.title ?? tab.title,
+                domain: settingsPolicy.domainFor(state?.suspension?.url ?? tab.url),
                 active: tab.active, audible: tab.audible, suspended: state?.suspension?.phase === "suspended",
                 backgroundSince: state?.backgroundSince, rssKiB: measurement?.rssKiB,
-                freezeReason, freezePID: freezeReason ? undefined : measurement.pid,
+                freezeReason, freezePID: freezeReason ? undefined : measurement?.pid,
+                freezeURL: freezeReason ? undefined : tab.url,
                 automaticReason: state?.automaticRefusal?.url === tab.url ? state.automaticRefusal.message : undefined,
             };
         }),
@@ -169,12 +270,19 @@ function scheduleResume(tabId, delay = 1800) {
 
 async function resume(tabId) {
     await ready;
+    const tab = await browser.tabs.get(tabId).catch(() => null);
+    if (!tab?.active) return;
+    await recoverParking(tab);
     const state = tabsById.get(tabId);
     const suspension = state?.suspension;
     if (!suspension || suspension.phase === "requesting") return;
-
-    const tab = await browser.tabs.get(tabId).catch(() => null);
-    if (!tab?.active || state.suspension !== suspension) return;
+    if (suspension.parkedURL) {
+        if (tab.url !== suspension.parkedURL) return;
+        const current = await browser.tabs.get(tabId).catch(() => null);
+        if (!current?.active || current.url !== suspension.parkedURL || state.suspension !== suspension) return;
+        await browser.tabs.update(tabId, {url: suspension.url});
+        return;
+    }
     const url = pageURL(tab.url);
     if (suspension.committed || (url && url !== pageURL(suspension.url))) {
         forgetSuspension(state);
@@ -246,7 +354,7 @@ async function requestSuspension(tab, options) {
     }
 }
 
-async function freezeTab(expectedId, {largest = false, expectedPID} = {}) {
+async function freezeTab(expectedId, {largest = false, expectedPID, expectedURL} = {}) {
     await ready;
     if (scanning || freezing) throw new Error("Verificação em andamento. Tente novamente.");
     freezing = true;
@@ -255,18 +363,23 @@ async function freezeTab(expectedId, {largest = false, expectedPID} = {}) {
     let suspended = false;
     try {
         const tabs = await browser.tabs.query({});
-        const metrics = await inventory(tabs);
+        const port = largest ? null : await parkingPort();
+        const metrics = await inventory(tabs).catch((error) => {
+            if (!port || expectedPID !== undefined) throw error;
+            return null;
+        });
         target = largest ? largestTab(tabs, metrics) : tabs.find((tab) => tab.id === expectedId);
-        if (!target || target.id !== expectedId) throw new Error(largest
+        if (!target || target.id !== expectedId || (expectedURL !== undefined && target.url !== expectedURL)) throw new Error(largest
             ? "A aba com maior uso mudou. Atualize o painel." : "A aba mudou. Atualize o painel.");
         const current = await browser.tabs.get(target.id).catch(() => null);
         if (!current || current.url !== target.url || stateFor(target.id).suspension) {
             throw new Error("A aba mudou. Atualize o painel.");
         }
-        const measurement = metrics.measurements.get(target.id);
-        const unavailable = freezeUnavailable(current, stateFor(target.id), measurement);
+        await recoverParking(current);
+        const measurement = metrics?.measurements.get(target.id);
+        const unavailable = freezeUnavailable(current, stateFor(target.id), measurement, port);
         if (unavailable) throw new Error(unavailable);
-        if (expectedPID !== undefined && expectedPID !== measurement.pid) {
+        if (expectedPID !== undefined && expectedPID !== measurement?.pid) {
             throw new Error("O processo da aba mudou. Atualize o painel.");
         }
         if (current.active) {
@@ -281,9 +394,13 @@ async function freezeTab(expectedId, {largest = false, expectedPID} = {}) {
             background.status !== "complete") {
             throw new Error("A aba não ficou em segundo plano.");
         }
-        const result = await requestSuspension(background, {
-            minimumMiB: 0, expectedPID: measurement.pid,
-        });
+        let result;
+        if (measurement?.manualEligible) {
+            result = await requestSuspension(background, {minimumMiB: 0, expectedPID: measurement.pid});
+        }
+        if (port && (!result || ["tab-not-confirmed", "page-not-exclusive"].includes(result.reason))) {
+            result = await parkTab(background, port, false);
+        }
         suspended = result.suspended;
         if (!suspended) throw new Error(refusalMessage(result.reason));
         return {ok: true};
@@ -314,10 +431,18 @@ async function scan() {
             if (!currentIds.has(id)) tabsById.delete(id);
         }
         for (const tab of tabs) {
+            await recoverParking(tab);
             const state = stateFor(tab.id);
-            if (state.suspension?.phase === "requesting" && now - state.suspension.requestedAt > 25000) {
-                if (state.suspension.committed || (tab.url && tab.status !== "unloaded")) forgetSuspension(state);
-                else state.suspension.phase = "suspended";
+            const suspension = state.suspension;
+            const expired = suspension?.phase === "requesting" && now - suspension.requestedAt > 25000;
+            if (suspension?.parkedURL) {
+                if (tab.url === suspension.parkedURL && tab.status === "complete") suspension.phase = "suspended";
+                else if (tab.url && tab.url !== suspension.parkedURL && (expired || suspension.phase !== "requesting")) {
+                    await forgetParking(state, suspension);
+                }
+            } else if (expired) {
+                if (suspension.committed || (tab.url && tab.status !== "unloaded")) forgetSuspension(state);
+                else suspension.phase = "suspended";
             }
             if (tab.active) {
                 delete state.backgroundSince;
@@ -331,12 +456,14 @@ async function scan() {
         const policy = settingsPolicy.settingsFor(settings);
         if (!policy.enabled) return;
 
+        const available = parkingPort();
         let snapshot;
         try {
             snapshot = await inventory(tabs);
         } catch (error) {
             console.warn(error.message);
         }
+        const port = await available;
         let total = snapshot?.totalKiB ?? 0;
         const candidates = settingsPolicy.candidates(tabs, tabsById, policy, snapshot?.measurements ?? new Map(), now);
         for (const candidate of candidates) {
@@ -344,7 +471,8 @@ async function scan() {
             if (budgetOnly && (total <= settingsPolicy.limitKiB || !candidate.canSuspend)) continue;
 
             const tab = await browser.tabs.get(candidate.id).catch(() => null);
-            if (!tab || tab.active || tab.audible || tab.status !== "complete" || tab.url !== candidate.url) continue;
+            if (!tab || tab.active || tab.audible || tab.status !== "complete" || tab.url !== candidate.url ||
+                parkingKey(tab.url)) continue;
             const state = stateFor(tab.id);
             if (state.suspension) continue;
             const {settings: latest} = await browser.storage.local.get("settings");
@@ -357,17 +485,21 @@ async function scan() {
             const pressure = !elapsed && !legacyEligible;
             if (pressure && (total <= settingsPolicy.limitKiB || !candidate.canSuspend)) continue;
             try {
-                const result = await requestSuspension(tab, {
+                let result = port && elapsed && !memory ? await parkTab(tab, port, true) : await requestSuspension(tab, {
                     minimumMiB: elapsed || pressure ? 0 : currentPolicy.memoryMiB, pressure,
                     expectedPID: memory?.pid,
                 });
+                if (port && elapsed && memory && ["tab-not-confirmed", "page-not-exclusive"].includes(result.reason)) {
+                    result = await parkTab(tab, port, true);
+                }
                 if (result.suspended) {
                     delete state.automaticRefusal;
-                    total = Math.max(0, total - (result.releasedKiB ?? candidate.rssKiB));
+                    total = Math.max(0, total - (result.releasedKiB ?? (result.parked ? 0 : candidate.rssKiB)));
                 } else if (result.reason !== "budget-recovered") {
                     state.automaticRefusal = {url: tab.url, message: refusalMessage(result.reason)};
                 }
             } catch (error) {
+                state.automaticRefusal = {url: tab.url, message: error.message};
                 console.warn(error.message);
             }
         }
@@ -394,6 +526,8 @@ browser.tabs.onRemoved.addListener(async (tabId) => {
     await ready;
     clearTimeout(timers.get(tabId));
     timers.delete(tabId);
+    const state = tabsById.get(tabId);
+    if (state?.suspension?.parkedURL) await forgetParking(state, state.suspension);
     tabsById.delete(tabId);
     await saveTracking();
 });
@@ -406,6 +540,16 @@ browser.webNavigation.onCommitted.addListener(async ({tabId, frameId, url}) => {
     if (!suspension) return;
     const tab = await browser.tabs.get(tabId).catch(() => null);
     if (state.suspension !== suspension) return;
+    if (suspension.parkedURL) {
+        if (url === suspension.parkedURL) {
+            suspension.phase = "suspended";
+            if (tab?.active) scheduleResume(tabId);
+        } else if (url !== suspension.url || suspension.phase !== "requesting") {
+            await forgetParking(state, suspension);
+        }
+        await saveTracking();
+        return;
+    }
     if (pageURL(url) !== pageURL(suspension.url)) forgetSuspension(state);
     else if (tab?.active && suspension.phase === "requesting") suspension.committed = true;
     else if (tab?.active) forgetSuspension(state);
@@ -420,8 +564,9 @@ browser.runtime.onMessage.addListener((message, sender, reply) => {
         message.type === "checkBridge" ? bridge("check") :
         message.type === "openSetup" ? bridge("openSetup") :
         message.type === "freezeLargest" && Number.isInteger(message.id) ? freezeTab(message.id, {largest: true}) :
-        message.type === "freezeTab" && Number.isInteger(message.id) && Number.isInteger(message.pid)
-            ? freezeTab(message.id, {expectedPID: message.pid}) : null;
+        message.type === "freezeTab" && Number.isInteger(message.id) &&
+            (Number.isInteger(message.pid) || pageURL(message.url))
+            ? freezeTab(message.id, {expectedPID: message.pid, expectedURL: message.url}) : null;
     if (!task) return false;
     task.then(reply, (error) => reply({ok: false, error: error.message}));
     return true;
