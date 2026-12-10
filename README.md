@@ -31,14 +31,14 @@ Clique no ícone da extensão e abra **Configurações**. A página **Abas e mem
 
 - **Suspensão automática.** Marque a opção e salve a regra. A extensão verifica a cada minuto. Por padrão, uma aba elegível pode ser suspensa após 15 minutos em segundo plano, mesmo abaixo de 2 GiB. Use 0 pra desativar o critério de inatividade.
 - **Regras por domínio.** Configure outro prazo ou deixe um domínio protegido da suspensão automática. Abas selecionadas, com áudio ou com processo compartilhado ficam fora da suspensão automática.
-- **Congelar aba.** Use o botão na linha de uma aba elegível. A ação funciona abaixo de 2 GiB. Acima desse teto, o painel compacto também oferece **Congelar maior aba** quando consegue confirmar um alvo.
+- **Congelar aba.** Use o botão na linha de uma aba elegível. A ação funciona abaixo de 2 GiB e pode usar uma página local de suspensão quando o auxiliar não consegue confirmar o PID. Acima desse teto, o painel compacto também oferece **Congelar maior aba** quando consegue confirmar um alvo.
 - **Configurar auxiliar.** Abre a janela do app pelo Safari. Pra mudar o início automático, use **Ajustes do Sistema → Geral → Itens de Início e Extensões**.
 
 ## Como funciona e quais são os limites
 
-O auxiliar associa abas a PIDs de WebContent e soma o RSS identificado uma vez por processo. O teto de 2 GiB vale pra essa soma. Acima dele, a extensão tenta suspender abas elegíveis mais antigas mesmo antes do prazo de inatividade. O resultado depende da cobertura de medição e da confirmação de processos exclusivos. Abas restauradas pelo Safari podem aparecer sem processo mensurável.
+O auxiliar associa abas a PIDs de WebContent e soma o RSS identificado uma vez por processo. O teto de 2 GiB vale pra essa soma. Acima dele, a extensão tenta suspender abas elegíveis mais antigas mesmo antes do prazo de inatividade. O resultado depende da cobertura de medição e da confirmação de processos exclusivos. Abas restauradas pelo Safari podem aparecer sem processo mensurável. O auxiliar acompanha os eventos do WebKit desde a sua abertura. Pra suspender uma aba, ele precisa ter observado o início do WebContent e confirmado que o processo atende apenas àquela página. Se a captura for interrompida, ele volta a confirmar os processos que o Safari abrir a partir daí.
 
-A suspensão encerra o WebContent da aba e mantém a aba no Safari. Ao selecionar a aba de novo, a página é recarregada. Rascunhos e outras informações que o site mantinha só em memória podem se perder. O estado do player depende do site.
+Com um WebContent exclusivo confirmado, a suspensão encerra esse processo e mantém a aba no Safari. A ação manual por aba e a regra por inatividade também podem substituir a página por uma página leve servida pelo auxiliar em loopback. Esse caminho usa o identificador da aba no Safari, exige acesso da extensão ao site e ao endereço local (`127.0.0.1` ou `localhost`) e salva a URL original antes de navegar. A suspensão por pressão de memória exige a medição e a confirmação do PID. Ao selecionar a aba de novo, a página original é recarregada. Rascunhos e outras informações que o site mantinha só em memória podem se perder. O estado do player depende do site.
 
 A extensão usa Native Messaging para acessar o auxiliar. Os componentes nativos trocam mensagens por loopback com uma chave local. As regras ficam no armazenamento da extensão, e o painel de suspensões representa a sessão atual do Safari. [Native Messaging no Safari](https://developer.apple.com/documentation/safariservices/messaging-between-the-app-and-javascript-in-a-safari-web-extension)
 
@@ -57,7 +57,7 @@ Rode os testes a partir da raiz do repositório.
 node --test tests/background.test.js
 python3 -B -m unittest discover -s tests
 test_dir=$(mktemp -d)
-swiftc macos/App/Suspension.swift tests/SuspensionChecks.swift -o "$test_dir/check"
+swiftc macos/App/Suspension.swift macos/App/WebKitProcessMonitor.swift tests/SuspensionChecks.swift -o "$test_dir/check"
 "$test_dir/check"
 ```
 

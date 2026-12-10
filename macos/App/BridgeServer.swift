@@ -2,8 +2,15 @@ import Foundation
 import Network
 
 final class BridgeServer {
+    private static let parkedPagePath = "/suspended"
+    private static let parkedPage = """
+        <!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Aba suspensa</title>
+        <h1>Aba suspensa</h1><p>O StopEatMyMemory reabre a página ao selecionar esta aba.</p></html>
+        """
+
     private let queue = DispatchQueue(label: "com.irinery.StopEatMyMemory.bridge")
     private let checks = DispatchQueue(label: "com.irinery.StopEatMyMemory.checks")
+    private let webKit = WebKitProcessMonitor()
     private var listener: NWListener?
     private var connections = Set<ObjectIdentifier>()
 
@@ -33,9 +40,12 @@ final class BridgeServer {
             self.queue.asyncAfter(deadline: .now() + 20) { connection.cancel() }
             self.read(connection, key: key, openSetup: openSetup)
         }
+        webKit.start()
         self.listener = listener
         listener.start(queue: queue)
     }
+
+    func stop() { webKit.stop() }
 
     private func read(_ connection: NWConnection, key: String, openSetup: @escaping () -> Void, buffered: Data = Data()) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, complete, error in
@@ -43,7 +53,17 @@ final class BridgeServer {
             let message = buffered + (data ?? Data())
             guard message.count <= BridgeProtocol.maxMessage else { connection.cancel(); return }
             if let newline = message.firstIndex(of: 10) {
-                guard let request = try? BridgeProtocol.object(message.prefix(upTo: newline)),
+                let line = message.prefix(upTo: newline)
+                if line.elementsEqual("GET \(Self.parkedPagePath) HTTP/1.1\r".utf8) {
+                    let page = Self.parkedPage
+                    let headers = ["HTTP/1.1 200 OK", "Content-Type: text/html; charset=utf-8",
+                                   "Content-Length: \(page.utf8.count)", "Cache-Control: no-store",
+                                   "Content-Security-Policy: default-src 'none'; frame-ancestors 'none'",
+                                   "Referrer-Policy: no-referrer", "Connection: close", "", ""].joined(separator: "\r\n")
+                    connection.send(content: Data((headers + page).utf8), completion: .contentProcessed { _ in connection.cancel() })
+                    return
+                }
+                guard let request = try? BridgeProtocol.object(line),
                       let sentKey = request["key"] as? String, self.matches(sentKey, key) else {
                     connection.cancel()
                     return
@@ -59,8 +79,10 @@ final class BridgeServer {
                     case "inventory":
                         response = (try? Suspension.inventory(request))
                             ?? ["ok": false, "error": "O app não conseguiu medir as abas do Safari."]
+                    case "parking":
+                        response = ["ok": true, "port": Int(BridgeProtocol.port)]
                     case "suspend":
-                        response = (try? Suspension.suspend(request))
+                        response = (try? Suspension.suspend(request, exclusive: self.webKit.isExclusive))
                             ?? ["suspended": false, "reason": "check-failed"]
                     default:
                         response = ["ok": false, "error": "Pedido inválido."]

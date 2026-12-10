@@ -7,7 +7,8 @@ const vm = require("node:vm");
 const source = ["extension/policy.js", "extension/background.js"].map((path) => readFileSync(path, "utf8")).join("\n");
 const url = "https://www.youtube.com/watch?v=example&t=30";
 
-function safari({phase = "suspended", tab = {}, sendNativeMessage, tabList, initialStates, preferences, beforeSave} = {}) {
+function safari({phase = "suspended", tab = {}, sendNativeMessage, tabList, initialStates, preferences, beforeSave,
+    localState = {}, executeScript, beforeLocalSave, loopbackPermission = true} = {}) {
     const registered = {};
     const on = (event) => ({addListener: (listener) => { registered[event] = listener; }});
     const state = {suspension: {url, phase, requestedAt: Date.now()}};
@@ -26,7 +27,15 @@ function safari({phase = "suspended", tab = {}, sendNativeMessage, tabList, init
                     saved = structuredClone(data.tabs ?? JSON.parse(data.tabState));
                 },
             },
-            local: {get: async () => ({settings: preferences ?? {enabled: true, minutes: 1}})},
+            local: {
+                get: async (key) => key === "settings" ? {settings: preferences ?? {enabled: true, minutes: 1}}
+                    : {[key]: structuredClone(localState[key])},
+                set: async (data) => {
+                    await beforeLocalSave?.(data);
+                    Object.assign(localState, structuredClone(data));
+                },
+                remove: async (key) => { delete localState[key]; },
+            },
         },
         tabs: {
             onActivated: on("activate"),
@@ -45,6 +54,8 @@ function safari({phase = "suspended", tab = {}, sendNativeMessage, tabList, init
         webNavigation: {onCommitted: on("commit")},
         action: {onClicked: on("action")},
         runtime: {onMessage: on("message"), sendNativeMessage},
+        scripting: executeScript && {executeScript},
+        permissions: {contains: async () => loopbackPermission},
         alarms: {onAlarm: on("alarm"), get: async () => ({})},
     };
     const context = vm.createContext({
@@ -56,11 +67,11 @@ function safari({phase = "suspended", tab = {}, sendNativeMessage, tabList, init
     return {
         target,
         calls,
-        activate: () => registered.activate({tabId: 7, windowId: 1}),
+        activate: (tabId = 7) => registered.activate({tabId, windowId: 1}),
         commit: (overrides) => registered.commit({tabId: 7, frameId: 0, url, ...overrides}),
         check: () => new Promise((resolve) => registered.message({type: "checkBridge"}, {}, resolve)),
         freeze: (id) => new Promise((resolve) => registered.message({type: "freezeLargest", id}, {}, resolve)),
-        freezeTab: (id, pid) => new Promise((resolve) => registered.message({type: "freezeTab", id, pid}, {}, resolve)),
+        freezeTab: (id, pid, url) => new Promise((resolve) => registered.message({type: "freezeTab", id, pid, url}, {}, resolve)),
         dashboard: () => new Promise((resolve) => registered.message({type: "dashboard"}, {}, resolve)),
         alarm: () => registered.alarm({name: "suspend-inactive-tabs"}),
         tick: async () => {
@@ -85,6 +96,118 @@ test("o popup consulta o app por Native Messaging", async () => {
 const keyFor = (tab) => createHash("sha256").update(tab.url + "\n" + tab.title).digest("hex");
 const backgroundTab = (id, domain, overrides = {}) => ({
     id, windowId: 1, active: false, status: "complete", url: `https://${domain}/`, title: domain, ...overrides,
+});
+
+test("suspende pelo ID entre duas abas com a mesma URL e restaura após reiniciar a extensão", async () => {
+    const chosen = backgroundTab(1, "same.test");
+    const peer = backgroundTab(2, "same.test", {active: true});
+    const originalURL = chosen.url;
+    const localState = {};
+    const messages = [];
+    const sendNativeMessage = async (_, request) => {
+        messages.push(request.action);
+        if (request.action === "parking") return {port: 39432};
+        if (request.action === "inventory") return {ok: false, error: "Sem acesso aos PIDs."};
+        assert.fail("A suspensão pelo ID dispensa o sinal nativo.");
+    };
+    const app = safari({tabList: [chosen, peer], initialStates: {}, localState, sendNativeMessage,
+        executeScript: async ({target, args, func}) => {
+            assert.equal(target.tabId, chosen.id);
+            assert.equal(args[0], originalURL);
+            assert.equal(args[2], true);
+            const context = {
+                document: {visibilityState: "hidden"},
+                location: {href: chosen.url, replace: (destination) => { chosen.url = destination; }},
+            };
+            const result = vm.runInNewContext(`(${func})(...${JSON.stringify(args)})`, context);
+            return [{result}];
+        }});
+    assert.equal((await app.dashboard()).tabs[0].freezeURL, originalURL);
+    assert.equal((await app.freezeTab(chosen.id, undefined, originalURL)).ok, true);
+    assert.equal(peer.url, originalURL);
+    assert.match(chosen.url, /^http:\/\/127\.0\.0\.1:39432\/suspended#/);
+    assert.equal(app.saved()[chosen.id].suspension.phase, "suspended");
+    assert.deepEqual(messages, ["parking", "inventory", "parking", "inventory"]);
+
+    const restored = {...chosen, id: 20, active: true};
+    const afterRestart = safari({tabList: [restored], initialStates: {}, localState});
+    await afterRestart.activate(restored.id);
+    await afterRestart.tick();
+    assert.deepEqual(afterRestart.calls, [["update", restored.id, originalURL]]);
+    assert.equal(Object.keys(localState).length, 1);
+    await afterRestart.commit({tabId: restored.id, url: originalURL});
+    assert.deepEqual(localState, {});
+});
+
+test("respeita prazo, exclusão de domínio, áudio e seleção ao suspender sem PID", async () => {
+    const chosen = backgroundTab(1, "ready.test");
+    const recent = backgroundTab(2, "recent.test");
+    const focused = backgroundTab(3, "active.test", {active: true});
+    const audible = backgroundTab(4, "audio.test", {audible: true});
+    const excluded = backgroundTab(5, "exclude.test");
+    const shared = backgroundTab(6, "shared.test");
+    const pending = [chosen, recent, focused, audible, excluded, shared];
+    const attempts = [];
+    const app = safari({tabList: pending, initialStates: Object.fromEntries(pending.map(({id}) => [id, {
+        backgroundSince: Date.now() - (id === recent.id ? 2 : 16) * 60000,
+    }])), preferences: {enabled: true, domains: {"exclude.test": {protected: true}}},
+        sendNativeMessage: async (_, {action}) => action === "parking" ? {port: 39432} : {
+            totalKiB: 1500000, matches: {[keyFor(shared)]: {canSuspend: false, manualEligible: false}},
+        }, executeScript: async ({target, args}) => {
+            attempts.push(target.tabId);
+            chosen.url = args[1];
+            return [{result: true}];
+        }});
+    await app.alarm();
+    assert.deepEqual(attempts, [chosen.id]);
+    assert.equal(app.saved()[chosen.id].suspension.phase, "suspended");
+});
+
+test("preserva a aba se o Safari recusar salvar a URL de recuperação", async () => {
+    const chosen = backgroundTab(1, "no-space.test");
+    const app = safari({tabList: [chosen], initialStates: {},
+        sendNativeMessage: async (_, {action}) => action === "parking" ? {port: 39432} : {matches: {}},
+        executeScript: async () => assert.fail("Não deve navegar antes de salvar a URL de recuperação."),
+        beforeLocalSave: () => { throw new Error("Limite de armazenamento."); },
+    });
+    const result = await app.freezeTab(chosen.id, undefined, chosen.url);
+    assert.match(result.error, /Limite de armazenamento/);
+    assert.equal(app.saved()[chosen.id].suspension, undefined);
+    assert.deepEqual(app.calls, []);
+});
+
+test("mantém a página original quando a extensão não pode acessar o endereço local", async () => {
+    const chosen = backgroundTab(1, "source-only.test");
+    const localState = {};
+    const app = safari({tabList: [chosen], initialStates: {}, localState, loopbackPermission: false,
+        sendNativeMessage: async (_, {action}) => action === "parking" ? {port: 39432} : {matches: {}},
+        executeScript: async () => assert.fail("Sem acesso à página local, a aba não deve navegar."),
+    });
+    const result = await app.freezeTab(chosen.id, undefined, chosen.url);
+    assert.match(result.error, /acesso da extensão a 127\.0\.0\.1/);
+    assert.deepEqual(localState, {});
+    assert.deepEqual(app.calls, []);
+});
+
+test("reativa substituindo a página local na mesma entrada do histórico", async () => {
+    const parkedURL = "http://127.0.0.1:39432/suspended#0a4b6f96-5c54-46a7-88a4-e899f9f5d7d1";
+    const key = "suspension:0a4b6f96-5c54-46a7-88a4-e899f9f5d7d1";
+    const localState = {[key]: {parkedURL, url}};
+    const replaced = [];
+    const app = safari({tab: {url: parkedURL}, initialStates: {}, localState,
+        executeScript: async ({target, args, func}) => {
+            assert.equal(target.tabId, 7);
+            const scope = {location: {href: parkedURL, replace: (address) => replaced.push(address)}};
+            const result = vm.runInNewContext(`(${func})(...${JSON.stringify(args)})`, scope);
+            return [{result}];
+        }});
+    await app.activate();
+    await app.tick();
+    assert.deepEqual(replaced, [url]);
+    assert.deepEqual(app.calls, []);
+    assert.ok(localState[key]);
+    await app.commit();
+    assert.deepEqual(localState, {});
 });
 
 test("move a aba selecionada com maior uso pro fundo antes do sinal", async () => {

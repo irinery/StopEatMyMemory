@@ -99,7 +99,7 @@ function renderTabs() {
         if (tab.domain && !tab.suspended) {
             const freeze = element("button", freezing === tab.id ? "Congelando…" : "Congelar aba", "freeze-tab");
             freeze.type = "button";
-            freeze.disabled = freezing !== null || !Number.isInteger(tab.freezePID);
+            freeze.disabled = freezing !== null || !tab.freezeURL;
             freeze.title = tab.freezeReason ?? "";
             freeze.setAttribute("aria-label", `Congelar aba ${tab.title || tab.domain}`);
             freeze.addEventListener("click", () => freezeTab(tab));
@@ -120,7 +120,7 @@ async function freezeTab(tab) {
     report("tab-action-status", "");
     renderTabs();
     try {
-        const result = await api.runtime.sendMessage({type: "freezeTab", id: tab.id, pid: tab.freezePID});
+        const result = await api.runtime.sendMessage({type: "freezeTab", id: tab.id, pid: tab.freezePID, url: tab.freezeURL});
         if (!result?.ok) throw new Error(result?.error ?? "O Safari não respondeu.");
         snapshot = {...snapshot, tabs: snapshot.tabs.map((item) => item.id === tab.id
             ? {...item, suspended: true, rssKiB: undefined} : item)};
